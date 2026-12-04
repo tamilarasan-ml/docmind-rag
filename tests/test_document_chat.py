@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from document_chat import answer_uploaded_document
+from document_security import prepare_safe_evidence
 
 
 class TestDocumentChat(unittest.TestCase):
@@ -83,9 +84,15 @@ class TestDocumentChat(unittest.TestCase):
             top_k=3,
         )
 
+        safe_chunks = prepare_safe_evidence(
+            self.retrieved_chunks
+        )["chunks"]
+
         mock_answer.assert_called_once_with(
             "How are payments processed?",
             self.retrieved_chunks,
+            model_chunks=safe_chunks,
+            safe_evidence=safe_chunks,
         )
 
     @patch("document_chat.answer_with_chunks")
@@ -150,9 +157,14 @@ class TestDocumentChat(unittest.TestCase):
                 self.embedded_chunks,
             )
 
+        safe_chunks = prepare_safe_evidence(
+            self.retrieved_chunks
+        )["chunks"]
         mock_answer.assert_called_once_with(
             "How are payments processed?",
             self.retrieved_chunks,
+            model_chunks=safe_chunks,
+            safe_evidence=safe_chunks,
         )
 
 

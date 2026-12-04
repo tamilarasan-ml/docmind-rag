@@ -161,12 +161,14 @@ def map_claims_to_evidence(
     exact expression match exists in the retrieved source chunks.
     """
     mapped_claims = []
-    chunks_by_page: dict[int, list[dict[str, Any]]] = {}
-    for chunk in chunks:
+    chunks_by_page: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for chunk_index, chunk in enumerate(chunks):
         if chunk.get("page") is None:
             continue
         page = int(chunk["page"])
-        chunks_by_page.setdefault(page, []).append(chunk)
+        chunks_by_page.setdefault(page, []).append(
+            (chunk_index, chunk)
+        )
     lines = (answer or "").strip().splitlines()
     units = []
     current_lines = []
@@ -208,12 +210,13 @@ def map_claims_to_evidence(
     def normalize_whitespace(value: str) -> str:
         return " ".join(str(value).split())
     normalized_chunks = []
-    for chunk in chunks:
+    for chunk_index, chunk in enumerate(chunks):
         if chunk.get("page") is None:
             continue
         text = str(chunk.get("text", ""))
         if text:
             normalized_chunks.append({
+                "chunk_index": chunk_index,
                 "page": int(chunk["page"]),
                 "text": text,
                 "normalized_text": normalize_whitespace(text),
@@ -224,8 +227,9 @@ def map_claims_to_evidence(
         cited_pages = extract_cited_pages(unit)
         evidence = []
         seen = set()
+        evidence_chunk_indices = []
         for page in cited_pages:
-            for chunk in chunks_by_page.get(page, []):
+            for chunk_index, chunk in chunks_by_page.get(page, []):
                 text = str(chunk.get("text", ""))
                 key = (page, text)
                 if text and key not in seen:
@@ -234,12 +238,14 @@ def map_claims_to_evidence(
                         "page": page,
                         "text": text,
                     })
+                    evidence_chunk_indices.append(chunk_index)
         item = {
             "claim": unit,
             "cited_pages": cited_pages,
             "evidence": evidence,
             "has_citation": bool(cited_pages),
             "evidence_available": bool(evidence),
+            "_evidence_chunk_indices": evidence_chunk_indices,
         }
         # Match uncited standalone JQL examples against retrieved source text.
         if not item["has_citation"]:
@@ -264,6 +270,7 @@ def map_claims_to_evidence(
                 matched_evidence = []
                 matched_pages = []
                 matched_seen = set()
+                matched_chunk_indices = []
                 for source in normalized_chunks:
                     source_text = source["normalized_text"]
                     # Match field names and operators case-insensitively,
@@ -317,6 +324,9 @@ def map_claims_to_evidence(
                                 "page": page,
                                 "text": text,
                             })
+                            matched_chunk_indices.append(
+                                source["chunk_index"]
+                            )
                         if page not in matched_pages:
                             matched_pages.append(page)
                         break
@@ -325,6 +335,7 @@ def map_claims_to_evidence(
                     item["evidence"] = matched_evidence
                     item["evidence_available"] = True
                     item["inherited_evidence"] = True
+                    item["_evidence_chunk_indices"] = matched_chunk_indices
         mapped_claims.append(item)
     return mapped_claims
 def is_conversational_framing(claim: str) -> bool:
@@ -415,16 +426,37 @@ def is_standalone_heading(claim: str) -> bool:
     if text.endswith(":") and len(normalized.split()) <= 8:
         return True
     return False
+
 def verify_answer_claims(
     answer: str,
     chunks: list[dict[str, Any]],
     client: AzureOpenAI | None = None,
     deployment: str | None = None,
+    safe_evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Assess cited claims against their page-matched retrieved evidence."""
+    """
+    Assess claims against page-matched retrieved evidence.
+
+    Original chunks are used for claim mapping and citation traceability.
+    When safe_evidence is supplied, only aligned sanitized chunks are sent
+    to the semantic verifier.
+    """
     mapped_claims = map_claims_to_evidence(answer, chunks)
     results = []
-    # Diagnostic 1: inspect claim mapping without logging raw claim content.
+
+    safe_evidence_by_index: dict[int, dict[str, Any]] = {}
+
+    if safe_evidence is not None:
+        for chunk_index, evidence_item in enumerate(safe_evidence):
+            if (
+                evidence_item.get("page") is not None
+                and evidence_item.get("text")
+            ):
+                safe_evidence_by_index[chunk_index] = {
+                    "page": int(evidence_item["page"]),
+                    "text": str(evidence_item["text"]),
+                }
+
     if os.getenv("DOCMIND_DIAGNOSTICS", "").lower() == "true":
         print(
             "DOCMIND_DIAG mapped_claims:",
@@ -440,25 +472,36 @@ def verify_answer_claims(
                 for item in mapped_claims
             ],
         )
+
     for item in mapped_claims:
+        # Keep positional alignment metadata internal.
+        public_item = {
+            key: value
+            for key, value in item.items()
+            if key != "_evidence_chunk_indices"
+        }
+
         if is_standalone_heading(item["claim"]):
             continue
+
         if (
             not item["has_citation"]
             and not item.get("inherited_evidence", False)
         ):
             if is_conversational_framing(item["claim"]):
                 continue
+
             results.append({
-                **item,
+                **public_item,
                 "verdict": "uncertain",
                 "verification_status": "not_attempted",
                 "explanation": "Claim has no page citation.",
             })
             continue
+
         if not item["evidence_available"]:
             results.append({
-                **item,
+                **public_item,
                 "verdict": "uncertain",
                 "verification_status": "not_attempted",
                 "explanation": (
@@ -466,13 +509,57 @@ def verify_answer_claims(
                 ),
             })
             continue
+
+        if safe_evidence is not None:
+            evidence_chunk_indices = item.get(
+                "_evidence_chunk_indices", []
+            )
+            verification_evidence = []
+            alignment_valid = bool(evidence_chunk_indices)
+
+            for index in evidence_chunk_indices:
+                safe_item = safe_evidence_by_index.get(index)
+
+                if index < 0 or index >= len(chunks) or safe_item is None:
+                    alignment_valid = False
+                    continue
+
+                original_page = chunks[index].get("page")
+                if (
+                    original_page is None
+                    or int(original_page) != safe_item["page"]
+                ):
+                    alignment_valid = False
+                    continue
+
+                verification_evidence.append(safe_item)
+
+            # Fail closed: never fall back to original evidence.
+            if (
+                not alignment_valid
+                or len(verification_evidence) != len(evidence_chunk_indices)
+            ):
+                results.append({
+                    **public_item,
+                    "verdict": "uncertain",
+                    "verification_status": "not_attempted",
+                    "explanation": (
+                        "Sanitized evidence for the cited page "
+                        "was not available."
+                    ),
+                })
+                continue
+        else:
+            # Backward-compatible Knowledge Base path.
+            verification_evidence = item["evidence"]
+
         assessment = verify_claim_semantically(
             claim=item["claim"],
-            evidence=item["evidence"],
+            evidence=verification_evidence,
             client=client,
             deployment=deployment,
         )
-        # Diagnostic 2: log verdict metadata without claim or explanation text.
+
         if os.getenv("DOCMIND_DIAGNOSTICS", "").lower() == "true":
             print(
                 "DOCMIND_DIAG claim_verdict:",
@@ -484,13 +571,16 @@ def verify_answer_claims(
                     "verification_status": assessment.get(
                         "verification_status", "unknown"
                     ),
-                    "error_status_code": assessment.get("error_status_code"),
+                    "error_status_code": assessment.get(
+                        "error_status_code"
+                    ),
                     "error_code": assessment.get("error_code"),
                     "error_param": assessment.get("error_param"),
                 },
             )
+
         results.append({
-            **item,
+            **public_item,
             "verdict": assessment["verdict"],
             "verification_status": assessment.get(
                 "verification_status", "unknown"
@@ -506,12 +596,14 @@ def verify_answer_claims(
             },
             "explanation": assessment["explanation"],
         })
+
     counts = {
         verdict: sum(
             result["verdict"] == verdict for result in results
         )
         for verdict in ("supported", "unsupported", "uncertain")
     }
+
     return {
         "results": results,
         "summary": counts,

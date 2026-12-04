@@ -357,7 +357,156 @@ class VerifyClaimsTests(unittest.TestCase):
             "Evidence supports the claim.",
             logged_output,
         )
+    @patch("claim_verification.verify_claim_semantically")
+    def test_sanitized_evidence_is_sent_to_semantic_verifier(
+        self, mock_verify
+    ):
+        answer = "AND combines criteria [page 5]."
+        chunks = [
+            {
+                "page": 5,
+                "text": "Original document text containing an unsafe instruction.",
+            }
+        ]
+        safe_evidence = [
+            {
+                "page": 5,
+                "text": "Use the AND operator to combine criteria.",
+            }
+        ]
 
+        mock_verify.return_value = {
+            "verdict": "supported",
+            "explanation": "The sanitized evidence supports the claim.",
+        }
+
+        result = verify_answer_claims(
+            answer,
+            chunks,
+            safe_evidence=safe_evidence,
+        )
+
+        mock_verify.assert_called_once()
+        self.assertEqual(
+            mock_verify.call_args.kwargs["evidence"],
+            safe_evidence,
+        )
+        self.assertNotIn(
+            "unsafe instruction",
+            str(mock_verify.call_args.kwargs["evidence"]),
+        )
+        self.assertEqual(result["results"][0]["verdict"], "supported")
+
+    @patch("claim_verification.verify_claim_semantically")
+    def test_missing_sanitized_evidence_fails_closed(self, mock_verify):
+        answer = "AND combines criteria [page 5]."
+        chunks = [
+            {
+                "page": 5,
+                "text": "Original document evidence.",
+            }
+        ]
+
+        result = verify_answer_claims(
+            answer,
+            chunks,
+            safe_evidence=[],
+        )
+
+        self.assertEqual(result["results"][0]["verdict"], "uncertain")
+        self.assertEqual(
+            result["results"][0]["verification_status"],
+            "not_attempted",
+        )
+        mock_verify.assert_not_called()
+
+    @patch("claim_verification.verify_claim_semantically")
+    def test_sanitized_page_mismatch_fails_closed(self, mock_verify):
+        answer = "AND combines criteria [page 5]."
+        chunks = [
+            {
+                "page": 5,
+                "text": "Original document evidence.",
+            }
+        ]
+        safe_evidence = [
+            {
+                "page": 6,
+                "text": "Sanitized evidence from another page.",
+            }
+        ]
+
+        result = verify_answer_claims(
+            answer,
+            chunks,
+            safe_evidence=safe_evidence,
+        )
+
+        self.assertEqual(result["results"][0]["verdict"], "uncertain")
+        self.assertEqual(
+            result["results"][0]["verification_status"],
+            "not_attempted",
+        )
+        mock_verify.assert_not_called()
+
+    @patch("claim_verification.verify_claim_semantically")
+    def test_incomplete_chunk_alignment_fails_closed(self, mock_verify):
+        answer = "AND combines criteria [page 5]."
+        chunks = [
+            {
+                "page": 5,
+                "text": "First original evidence passage.",
+            },
+            {
+                "page": 5,
+                "text": "Second original evidence passage.",
+            },
+        ]
+        safe_evidence = [
+            {
+                "page": 5,
+                "text": "First sanitized evidence passage.",
+            }
+        ]
+
+        result = verify_answer_claims(
+            answer,
+            chunks,
+            safe_evidence=safe_evidence,
+        )
+
+        self.assertEqual(result["results"][0]["verdict"], "uncertain")
+        self.assertEqual(
+            result["results"][0]["verification_status"],
+            "not_attempted",
+        )
+        mock_verify.assert_not_called()
+
+    @patch("claim_verification.verify_claim_semantically")
+    def test_knowledge_base_path_uses_original_evidence(
+        self, mock_verify
+    ):
+        answer = "AND combines criteria [page 5]."
+        chunks = [
+            {
+                "page": 5,
+                "text": "Original Knowledge Base evidence.",
+            }
+        ]
+
+        mock_verify.return_value = {
+            "verdict": "supported",
+            "explanation": "The evidence supports the claim.",
+        }
+
+        result = verify_answer_claims(answer, chunks)
+
+        mock_verify.assert_called_once()
+        self.assertEqual(
+            mock_verify.call_args.kwargs["evidence"],
+            chunks,
+        )
+        self.assertEqual(result["results"][0]["verdict"], "supported")
 
 if __name__ == "__main__":
     unittest.main()

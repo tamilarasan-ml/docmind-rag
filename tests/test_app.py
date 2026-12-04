@@ -6,6 +6,8 @@ from streamlit.testing.v1 import AppTest
 from types import ModuleType
 from unittest.mock import Mock, patch
 
+import app
+
 APP_PATH = Path(__file__).resolve().parents[1] / "src" / "app.py"
 
 
@@ -414,8 +416,11 @@ class TestDocMindApp(unittest.TestCase):
 
         previous_uploader_key = app.session_state["uploader_key"]
 
-        # Click Remove Document.
+        # Click Remove Document. The app clears the document state and
+        # calls st.rerun(); run AppTest once more to refresh its element
+        # collections before asserting the rendered UI.
         app.button[0].click().run(timeout=10)
+        app.run(timeout=10)
 
         # Verify document session state is cleared.
         self.assertIsNone(
@@ -440,7 +445,6 @@ class TestDocMindApp(unittest.TestCase):
             app.session_state["uploader_key"],
             previous_uploader_key + 1,
         )
-
         # Verify removed document is no longer displayed.
         self.assertFalse(
             any(
