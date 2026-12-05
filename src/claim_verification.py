@@ -596,7 +596,7 @@ def verify_answer_claims(
             for index in evidence_chunk_indices:
                 safe_item = safe_evidence_by_index.get(index)
 
-                if index >= len(chunks) or safe_item is None:
+                if index < 0 or index >= len(chunks) or safe_item is None:
                     alignment_valid = False
                     continue
 

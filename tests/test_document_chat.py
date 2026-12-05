@@ -125,6 +125,28 @@ class TestDocumentChat(unittest.TestCase):
             top_k=5,
         )
 
+    @patch("document_chat.answer_with_chunks")
+    @patch("document_chat.retrieve_document_chunks")
+    def test_returns_fallback_when_no_chunks_are_retrieved(
+        self,
+        mock_retrieve,
+        mock_answer,
+    ):
+        mock_retrieve.return_value = []
+
+        answer, sources = answer_uploaded_document(
+            "What is the payment process?",
+            self.embedded_chunks,
+        )
+
+        self.assertEqual(
+            answer,
+            "I don't have enough information in the provided document.",
+        )
+        self.assertEqual(sources, [])
+
+        mock_answer.assert_not_called()
+
     @patch("document_chat.retrieve_document_chunks")
     def test_propagates_retrieval_failure(self, mock_retrieve):
         mock_retrieve.side_effect = RuntimeError(
