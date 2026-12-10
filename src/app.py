@@ -8,6 +8,7 @@ import logging
 from document_upload import validate_pdf_upload
 from document_processor import process_uploaded_pdf
 from document_embeddings import embed_document_chunks
+from document_security import prepare_safe_evidence
 from document_chat import answer_uploaded_document
 from session_expiry import (
     mark_document_activity,
@@ -332,11 +333,46 @@ elif mode == "Upload a PDF":
                             pdf_bytes
                         )
 
-                        # Generate document embeddings.
+                        # Sanitize document text before sending it for embeddings.
 
-                        embedded_chunks = embed_document_chunks(
-                            chunks
-                        )
+                        security_result = prepare_safe_evidence(chunks)
+                        safe_chunks = security_result["chunks"]
+
+                        # Generate embeddings using sanitized text only.
+
+                        embedded_safe_chunks = embed_document_chunks(safe_chunks)
+
+                        # Validate embedding count and chunk alignment.
+
+                        if len(embedded_safe_chunks) != len(chunks):
+                            raise ValueError(
+                                "Document embedding count does not match the original chunk count."
+                            )
+
+                        # Preserve original document text and metadata.
+                        # Attach embeddings generated from sanitized text.
+
+                        embedded_chunks = []
+
+                        for original_chunk, safe_chunk in zip(chunks, embedded_safe_chunks):
+
+                            if (
+                                original_chunk.get("id") != safe_chunk.get("id")
+                                or original_chunk.get("page") != safe_chunk.get("page")
+                            ):
+                                raise ValueError(
+                                    "Document embedding order does not match the original chunks."
+                                )
+
+                            if "embedding" not in safe_chunk:
+                                raise ValueError(
+                                    "A document chunk is missing its generated embedding."
+                                )
+
+                            embedded_chunks.append({
+                                **original_chunk,
+                                "embedding": safe_chunk["embedding"],
+                            })
 
                     # Store the processed document in session state.
 

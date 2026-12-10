@@ -59,6 +59,33 @@ spec.loader.exec_module(regression_module)
 validate_report = regression_module.validate_report
 
 
+class JudgeClientConfigurationTests(unittest.TestCase):
+
+    @patch.object(evaluation, "AzureOpenAI")
+    def test_judge_client_uses_bounded_timeout_and_no_retries(
+        self,
+        mock_azure_openai,
+    ):
+        with patch.multiple(
+            evaluation,
+            AZURE_OPENAI_ENDPOINT="https://example.openai.azure.com/",
+            AZURE_OPENAI_API_KEY="test-key",
+            AZURE_OPENAI_API_VERSION="2024-10-21",
+            JUDGE_DEPLOYMENT="test-deployment",
+        ):
+            result = evaluation.create_judge_client()
+
+        mock_azure_openai.assert_called_once_with(
+            azure_endpoint="https://example.openai.azure.com/",
+            api_key="test-key",
+            api_version="2024-10-21",
+            timeout=120.0,
+            max_retries=0,
+        )
+
+        self.assertIs(result, mock_azure_openai.return_value)
+
+
 # ---------------------------------------------------------
 # Context formatting tests
 # ---------------------------------------------------------

@@ -127,25 +127,24 @@ def retrieve_chunks(question, top_k=3):
 
     chunks = list(results)
 
+    retrieval_diagnostics = [
+        {
+            "id": chunk.get("id"),
+            "page": chunk.get("page"),
+            "search_score": chunk.get("@search.score"),
+            "text_hash": fingerprint(chunk.get("text", "")),
+            "text_length": len(str(chunk.get("text", ""))),
+        }
+        for chunk in chunks
+    ]
+
     diagnostic_log(
         "retrieval_result",
         question_hash=fingerprint(question),
         retrieval_query_hash=fingerprint(retrieval_query),
         top_k=top_k,
         chunk_count=len(chunks),
-        chunks=[
-            {
-                "id": chunk.get("id"),
-                "page": chunk.get("page"),
-                "text_hash": fingerprint(
-                    chunk.get("text", "")
-                ),
-                "text_length": len(
-                    str(chunk.get("text", ""))
-                ),
-            }
-            for chunk in chunks
-        ],
+        retrieved_chunks=retrieval_diagnostics,
     )
 
     return chunks

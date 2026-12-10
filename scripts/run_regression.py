@@ -378,11 +378,14 @@ def main():
         env=env,
     )
 
-    # Promote only after every validation check passes.
+    # Validate the candidate but preserve the official report.
     validate_report(CANDIDATE_PATH, gold_questions)
-    os.replace(CANDIDATE_PATH, REPORT_PATH)
 
-    print(f"\nSUCCESS: validated report promoted to {REPORT_PATH}")
+    print(
+        "\nSUCCESS: candidate report validated and preserved at "
+        f"{CANDIDATE_PATH}"
+    )
+    print(f"Official report remains unchanged: {REPORT_PATH}")
 
 
 if __name__ == "__main__":

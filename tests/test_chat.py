@@ -2,6 +2,7 @@ import importlib
 import os
 import sys
 import unittest
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -87,8 +88,82 @@ class TestChat(unittest.TestCase):
                 ):
                     self.chat.retrieve_chunks(question)
 
+
     @patch("chat.select_retrieval_query")
     def test_retrieves_chunks_using_vector_search(self, mock_routing):
+        mock_routing.return_value = self.question
+
+        embedding_client = MagicMock()
+        embedding_client.embeddings.create.return_value = SimpleNamespace(
+            data=[
+                SimpleNamespace(embedding=[0.1] * 1536)
+            ]
+        )
+
+        self.chat.openai_client = embedding_client
+
+        search_results = [
+            {
+                "id": "chunk_1",
+                "text": "JQL is used to search Jira issues.",
+                "page": 2,
+                "@search.score": 0.92,
+            }
+        ]
+
+        self.chat.search_client.search.return_value = search_results
+
+        with patch.object(self.chat, "DIAGNOSTICS_ENABLED", True):
+            with patch.object(
+                self.chat.logger, "warning"
+            ) as mock_warning:
+                result = self.chat.retrieve_chunks(self.question)
+
+        self.assertEqual(result, search_results)
+
+        diagnostic_payload = mock_warning.call_args.args[2]
+        diagnostic_data = json.loads(diagnostic_payload)
+
+        self.assertEqual(
+            diagnostic_data["retrieved_chunks"][0]["search_score"],
+            0.92,
+        )
+
+        self.assertEqual(
+            diagnostic_data["retrieved_chunks"][0]["text_hash"],
+            self.chat.fingerprint(search_results[0]["text"]),
+        )
+        self.assertEqual(
+            diagnostic_data["retrieved_chunks"][0]["text_length"],
+            len(search_results[0]["text"]),
+        )
+
+        embedding_client.embeddings.create.assert_called_once_with(
+            model="test-embedding",
+            input=self.question,
+        )
+
+        search_call = self.chat.search_client.search.call_args
+
+        self.assertIsNone(search_call.kwargs["search_text"])
+        self.assertEqual(
+            search_call.kwargs["select"],
+            ["id", "text", "page"],
+        )
+
+        vector_query = self.chat.VectorizedQuery.call_args.kwargs
+
+        self.assertEqual(vector_query["vector"], [0.1] * 1536)
+        self.assertEqual(vector_query["k_nearest_neighbors"], 3)
+        self.assertEqual(vector_query["fields"], "embedding")
+
+        mock_routing.assert_called_once_with(self.question)
+        self.chat.search_client.search.assert_called_once()
+
+    @patch("chat.select_retrieval_query")
+    def test_retrieval_diagnostics_handle_missing_search_score(
+        self, mock_routing
+    ):
         mock_routing.return_value = self.question
 
         embedding_client = MagicMock()
@@ -110,36 +185,21 @@ class TestChat(unittest.TestCase):
 
         self.chat.search_client.search.return_value = search_results
 
-        result = self.chat.retrieve_chunks(self.question)
+        with patch.object(self.chat, "DIAGNOSTICS_ENABLED", True):
+            with patch.object(
+                self.chat.logger, "warning"
+            ) as mock_warning:
+                result = self.chat.retrieve_chunks(self.question)
 
         self.assertEqual(result, search_results)
-        embedding_client.embeddings.create.assert_called_once_with(
-            model="test-embedding",
-            input=self.question,
+
+        diagnostic_payload = mock_warning.call_args.args[2]
+        diagnostic_data = json.loads(diagnostic_payload)
+
+        self.assertIsNone(
+            diagnostic_data["retrieved_chunks"][0]["search_score"]
         )
 
-        search_call = self.chat.search_client.search.call_args
-
-        self.assertIsNone(search_call.kwargs["search_text"])
-        self.assertEqual(
-            search_call.kwargs["select"],
-            ["id", "text", "page"],
-        )
-
-        vector_query = self.chat.VectorizedQuery.call_args.kwargs
-
-        self.assertEqual(
-            vector_query["vector"],
-            [0.1] * 1536,
-        )
-        self.assertEqual(
-            vector_query["k_nearest_neighbors"],
-            3,
-        )
-        self.assertEqual(vector_query["fields"], "embedding")
-        mock_routing.assert_called_once_with(self.question)
-        embedding_client.embeddings.create.assert_called_once()
-        self.chat.search_client.search.assert_called_once()
 
     @patch("chat.select_retrieval_query")
     def test_uses_routed_query_for_embedding(self, mock_routing):
