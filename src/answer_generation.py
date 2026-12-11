@@ -279,6 +279,11 @@ def answer_with_chunks(
     if finish_reason == "length":
         raise ValueError("The model response was truncated.")
 
+    if finish_reason != "stop":
+        raise ValueError(
+            "The model response did not complete normally."
+        )
+
     message = getattr(choice, "message", None)
     answer = getattr(message, "content", None)
 

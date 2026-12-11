@@ -357,6 +357,47 @@ class VerifyClaimsTests(unittest.TestCase):
             "Evidence supports the claim.",
             logged_output,
         )
+
+    @patch("claim_verification.verify_claim_semantically")
+    def test_propagates_unsupported_verdict_and_summary(self, mock_verify):
+        answer = "AND combines criteria [page 5]."
+        chunks = [
+            {
+                "page": 5,
+                "text": "The documentation describes criteria combination.",
+            }
+        ]
+
+        mock_verify.return_value = {
+            "verdict": "unsupported",
+            "explanation": "The evidence does not support the complete claim.",
+            "verification_status": "completed",
+        }
+
+        result = verify_answer_claims(answer, chunks)
+
+        self.assertEqual(
+            result["results"][0]["verdict"],
+            "unsupported",
+        )
+        self.assertEqual(
+            result["results"][0]["explanation"],
+            "The evidence does not support the complete claim.",
+        )
+        self.assertEqual(
+            result["results"][0]["verification_status"],
+            "completed",
+        )
+        self.assertEqual(
+            result["summary"],
+            {
+                "supported": 0,
+                "unsupported": 1,
+                "uncertain": 0,
+            },
+        )
+        mock_verify.assert_called_once()
+
     @patch("claim_verification.verify_claim_semantically")
     def test_uses_only_sanitized_evidence_for_semantic_verification(
         self,
@@ -493,6 +534,62 @@ class VerifyClaimsTests(unittest.TestCase):
             "_evidence_chunk_indices",
             result["results"][0],
         )
+
+    @patch("claim_verification.verify_claim_semantically")
+    def test_fails_closed_when_same_page_sanitized_chunks_are_reordered(
+        self,
+        mock_verify,
+    ):
+        answer = 'project = "DOCMIND"'
+
+        original_chunks = [
+            {
+                "id": "chunk-1",
+                "page": 5,
+                "text": 'Example: project = "DOCMIND"',
+            },
+            {
+                "id": "chunk-2",
+                "page": 5,
+                "text": "This chunk contains unrelated documentation.",
+            },
+        ]
+
+        # Same page and same number of chunks, but their identities
+        # have been swapped. Page-only alignment would miss this.
+        safe_evidence = [
+            {
+                "id": "chunk-2",
+                "page": 5,
+                "text": "Unrelated sanitized documentation.",
+            },
+            {
+                "id": "chunk-1",
+                "page": 5,
+                "text": 'Example: project = "DOCMIND"',
+            },
+        ]
+
+        result = verify_answer_claims(
+            answer,
+            original_chunks,
+            safe_evidence=safe_evidence,
+        )
+
+        self.assertEqual(
+            result["results"][0]["verdict"],
+            "uncertain",
+        )
+        self.assertEqual(
+            result["results"][0]["verification_status"],
+            "not_attempted",
+        )
+        self.assertEqual(
+            result["results"][0]["explanation"],
+            "Sanitized evidence for the cited page was not available.",
+        )
+
+        mock_verify.assert_not_called()
 
     @patch("claim_verification.verify_claim_semantically")
     def test_fails_closed_when_mapped_sanitized_chunk_is_missing(

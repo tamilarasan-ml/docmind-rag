@@ -565,6 +565,44 @@ class TestAnswerGeneration(unittest.TestCase):
                     self.chunks,
                 )
 
+    def test_rejects_non_normal_model_finish_reasons(self):
+        for finish_reason in (
+            "content_filter",
+            None,
+            "tool_calls",
+            "unexpected",
+        ):
+            with self.subTest(finish_reason=finish_reason):
+                mock_client = MagicMock()
+                mock_client.chat.completions.create.return_value = SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content="Payment processing uses a gateway."
+                            ),
+                            finish_reason=finish_reason,
+                        )
+                    ],
+                    model="test-model",
+                    usage=None,
+                )
+
+                with patch(
+                    "answer_generation.get_openai_client",
+                    return_value=mock_client,
+                ), patch(
+                    "answer_generation.chat_deployment",
+                    "test-deployment",
+                ):
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        "The model response did not complete normally.",
+                    ):
+                        answer_with_chunks(
+                            "How are payments processed?",
+                            self.chunks,
+                        )
+
     @patch("answer_generation.get_openai_client")
     def test_propagates_openai_api_failure(self, mock_get_client):
         mock_client = MagicMock()
@@ -669,6 +707,7 @@ class TestAnswerGeneration(unittest.TestCase):
 
         self.assertTrue(answer)
         self.assertEqual(sources, self.chunks)
+        mock_verify.assert_called_once()
 
         printed_messages = [
             str(call.args[0])

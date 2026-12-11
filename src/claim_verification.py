@@ -526,6 +526,7 @@ def verify_answer_claims(
                 and evidence_item.get("text")
             ):
                 safe_evidence_by_index[chunk_index] = {
+                    "id": evidence_item.get("id"),
                     "page": int(evidence_item["page"]),
                     "text": str(evidence_item["text"]),
                 }
@@ -608,7 +609,20 @@ def verify_answer_claims(
                     alignment_valid = False
                     continue
 
-                verification_evidence.append(safe_item)
+                original_id = chunks[index].get("id")
+                if (
+                    original_id is not None
+                    and safe_item.get("id") != original_id
+                ):
+                    alignment_valid = False
+                    continue
+
+                # Keep chunk identity internal; the semantic verifier
+                # receives only the sanitized page and text.
+                verification_evidence.append({
+                    "page": safe_item["page"],
+                    "text": safe_item["text"],
+                })
 
             # Fail closed if any mapped original chunk has no corresponding
             # sanitized chunk. Do not verify against a partial or page-wide
