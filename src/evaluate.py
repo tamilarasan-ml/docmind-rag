@@ -32,22 +32,29 @@ REPORT_PATH = os.getenv(
 # Azure OpenAI judge client
 # ---------------------------------------------------------
 
-client = None
+def create_judge_client():
+    """Create the evaluation-only Azure OpenAI judge client."""
 
-if all(
-    [
-        AZURE_OPENAI_ENDPOINT,
-        AZURE_OPENAI_API_KEY,
-        AZURE_OPENAI_API_VERSION,
-        JUDGE_DEPLOYMENT,
-    ]
-):
-    client = AzureOpenAI(
+    if not all(
+        [
+            AZURE_OPENAI_ENDPOINT,
+            AZURE_OPENAI_API_KEY,
+            AZURE_OPENAI_API_VERSION,
+            JUDGE_DEPLOYMENT,
+        ]
+    ):
+        return None
+
+    return AzureOpenAI(
         azure_endpoint=AZURE_OPENAI_ENDPOINT,
         api_key=AZURE_OPENAI_API_KEY,
         api_version=AZURE_OPENAI_API_VERSION,
+        timeout=120.0,
+        max_retries=0,
     )
 
+
+client = create_judge_client()
 
 # ---------------------------------------------------------
 # Context formatting
@@ -554,6 +561,16 @@ def main():
             # Preserve retrieval rank BEFORE sorting/deduplicating pages.
             retrieved_page_ranking = get_retrieved_page_ranking(chunks)
 
+            retrieval_diagnostics = [
+                {
+                    "rank": rank,
+                    "chunk_id": chunk.get("id"),
+                    "page": chunk.get("page"),
+                    "search_score": chunk.get("@search.score"),
+                }
+                for rank, chunk in enumerate(chunks, start=1)
+            ]
+
             verdict = judge_response(
                 question=question,
                 answer=answer,
@@ -579,6 +596,7 @@ def main():
                 "retrieved_page_ranking": retrieved_page_ranking,
                 # Keep a sorted unique list for convenient reporting.
                 "retrieved_pages": sorted(set(retrieved_page_ranking)),
+                "retrieval_diagnostics": retrieval_diagnostics,
                 "verdict": verdict,
                 "fact_coverage": fact_coverage,
             }
@@ -620,6 +638,7 @@ def main():
                 "answer": None,
                 "retrieved_page_ranking": [],
                 "retrieved_pages": [],
+                "retrieval_diagnostics": [],
                 "verdict": {"error": str(exc)},
                 "fact_coverage": {
                     "evaluated": False,

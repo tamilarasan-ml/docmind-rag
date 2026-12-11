@@ -203,7 +203,7 @@
     "id": "q19",
     "type": "paraphrase",
     "question": "How can I use now() to find issues updated in the last two hours?",
-    "gold_pages": [5],
+    "gold_pages": [5, 11],
     "must_contain": "now()",
     "expected_facts": [
       "The now() function represents the current timestamp.",

@@ -253,14 +253,25 @@ class TestDocumentSecurity(unittest.TestCase):
             "Original document chunks were modified.",
         )
 
-    def test_safe_chunks_contain_only_page_and_text(self):
+    def test_safe_chunks_preserve_metadata_and_sanitize_text(self):
         result = prepare_safe_evidence(self.chunks)
 
-        for chunk in result["chunks"]:
+        self.assertEqual(
+            len(result["chunks"]),
+            len(self.chunks),
+        )
+
+        for original, safe in zip(self.chunks, result["chunks"]):
             self.assertEqual(
-                set(chunk.keys()),
-                {"page", "text"},
+                set(safe.keys()),
+                set(original.keys()),
             )
+
+            for key, value in original.items():
+                if key != "text":
+                    self.assertEqual(safe[key], value)
+
+            self.assertIsInstance(safe["text"], str)
 
     def test_handles_multiple_chunks_independently(self):
         chunks = [
