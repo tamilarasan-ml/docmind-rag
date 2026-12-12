@@ -2,6 +2,7 @@
 import os
 import re
 import hashlib
+import logging
 from typing import Any, Literal
 
 from openai import AzureOpenAI
@@ -9,6 +10,8 @@ from pydantic import BaseModel
 
 from citation_validation import validate_citation_pages
 from citation_utils import extract_cited_pages
+
+logger = logging.getLogger('docmind.diagnostics')
 
 
 class ClaimAssessment(BaseModel):
@@ -532,8 +535,8 @@ def verify_answer_claims(
                 }
 
     if os.getenv("DOCMIND_DIAGNOSTICS", "").lower() == "true":
-        print(
-            "DOCMIND_DIAG mapped_claims:",
+        logger.warning(
+            "DOCMIND_DIAG mapped_claims: %s",
             [
                 {
                     "claim_hash": hashlib.sha256(
@@ -653,8 +656,8 @@ def verify_answer_claims(
         )
 
         if os.getenv("DOCMIND_DIAGNOSTICS", "").lower() == "true":
-            print(
-                "DOCMIND_DIAG claim_verdict:",
+            logger.warning(
+                "DOCMIND_DIAG claim_verdict: %s",
                 {
                     "claim_hash": hashlib.sha256(
                         item["claim"].encode("utf-8")

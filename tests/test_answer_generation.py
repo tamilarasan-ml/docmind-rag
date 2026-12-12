@@ -349,10 +349,31 @@ class TestAnswerGeneration(unittest.TestCase):
         }
 
         with patch("answer_generation.chat_deployment", "test-deployment"):
-            answer, sources = answer_with_chunks(
-                "How are payments processed?",
-                self.chunks,
-            )
+            with patch("answer_generation.DIAGNOSTICS_ENABLED", True):
+                with self.assertLogs(
+                    "docmind.diagnostics",
+                    level="WARNING",
+                ) as captured:
+                    answer, sources = answer_with_chunks(
+                        "How are payments processed?",
+                        self.chunks,
+                    )
+
+        diagnostic_output = "\n".join(captured.output)
+
+        self.assertIn("DOCMIND_DIAG context_built", diagnostic_output)
+        self.assertIn("DOCMIND_DIAG answer_generated", diagnostic_output)
+
+        self.assertIn("context_hash", diagnostic_output)
+        self.assertIn("context_length", diagnostic_output)
+        self.assertIn("question_hash", diagnostic_output)
+        self.assertIn("answer_hash", diagnostic_output)
+        self.assertIn("answer_length", diagnostic_output)
+        self.assertIn("finish_reason", diagnostic_output)
+        self.assertIn("test-model", diagnostic_output)
+
+        self.assertNotIn("How are payments processed?", diagnostic_output)
+        self.assertNotIn(expected_answer, diagnostic_output)
 
         self.assertEqual(answer, expected_answer)
         self.assertEqual(sources, self.chunks)

@@ -1,6 +1,4 @@
-import io
 import unittest
-from contextlib import redirect_stdout
 from unittest.mock import MagicMock, patch
 
 from claim_verification import (
@@ -330,12 +328,13 @@ class VerifyClaimsTests(unittest.TestCase):
             "explanation": "Evidence supports the claim.",
         }
 
-        output = io.StringIO()
-
-        with redirect_stdout(output):
+        with self.assertLogs(
+            "docmind.diagnostics",
+            level="WARNING",
+        ) as captured:
             result = verify_answer_claims(answer, chunks)
 
-        logged_output = output.getvalue()
+        logged_output = "\n".join(captured.output)
 
         self.assertEqual(
             result["results"][0]["verdict"],
