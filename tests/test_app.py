@@ -967,7 +967,13 @@ class TestDocMindApp(unittest.TestCase):
 
         self.assertEqual(len(app.exception), 0)
 
-    @patch.dict("os.environ", {"DOCMIND_DIAGNOSTICS": "true"})
+    @patch.dict(
+        "os.environ",
+        {
+            "DOCMIND_DIAGNOSTICS": "true",
+            "DOCMIND_ENABLE_PDF_UPLOAD": "true",
+        },
+    )
     @patch("document_embeddings.embed_document_chunks")
     @patch("document_processor.process_uploaded_pdf")
     def test_handles_pdf_processing_failure(
@@ -975,15 +981,29 @@ class TestDocMindApp(unittest.TestCase):
         mock_process,
         mock_embed,
     ):
-        app = AppTest.from_file(str(APP_PATH))
+        app = AppTest.from_file(
+            str(APP_PATH),
+            default_timeout=10,
+        )
+
+        # Run the app before interacting with its widgets.
         app.run()
 
-        app.radio[0].set_value("Upload a PDF").run()
+        # Confirm the PDF upload mode is available.
+        self.assertEqual(
+            len(app.radio),
+            1,
+            "Expected the document source radio button to render.",
+        )
 
+        app.radio[0].set_value("Upload a PDF").run(timeout=10)
+
+        # Create a valid PDF for the controlled failure test.
         pdf_bytes = self.create_pdf(
             "DOCMIND PDF processing failure test."
         )
 
+        # Simulate a PDF-processing failure.
         mock_process.side_effect = RuntimeError(
             "Simulated PDF processing failure."
         )
@@ -998,24 +1018,24 @@ class TestDocMindApp(unittest.TestCase):
                 "failure_test.pdf",
                 pdf_bytes,
                 "application/pdf",
-            ).run()
+            ).run(timeout=10)
 
         # Verify the generic processing error is displayed.
         self.assertTrue(
             any(
-                "Unable to process this PDF"
-                in element.value
+                "Unable to process this PDF" in element.value
                 for element in app.error
-            )
+            ),
+            "Expected a generic PDF processing error.",
         )
 
         # Verify raw exception details are not exposed to users.
         self.assertFalse(
             any(
-                "Simulated PDF processing failure"
-                in element.value
+                "Simulated PDF processing failure" in element.value
                 for element in app.error
-            )
+            ),
+            "Raw exception details must not be exposed in the UI.",
         )
 
         # Verify diagnostic event and exception type are logged.
@@ -1025,16 +1045,17 @@ class TestDocMindApp(unittest.TestCase):
                 and "event=pdf_processing" in message
                 and "exception_type=RuntimeError" in message
                 for message in captured_logs.output
-            )
+            ),
+            "Expected a structured PDF-processing failure log.",
         )
 
         # Verify raw exception details are not logged.
         self.assertFalse(
             any(
-                "Simulated PDF processing failure"
-                in message
+                "Simulated PDF processing failure" in message
                 for message in captured_logs.output
-            )
+            ),
+            "Raw exception details must not appear in diagnostics.",
         )
 
         # Verify no document state remains after failure.
@@ -1058,7 +1079,11 @@ class TestDocMindApp(unittest.TestCase):
         # Embedding should not run when processing fails.
         mock_embed.assert_not_called()
 
-        self.assertEqual(len(app.exception), 0)
+        # Verify Streamlit did not raise an uncaught exception.
+        self.assertEqual(
+            len(app.exception),
+            0,
+        )
 
     def test_answers_question_using_existing_knowledge_base(self):
 
