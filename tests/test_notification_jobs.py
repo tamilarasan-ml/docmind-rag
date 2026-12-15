@@ -250,6 +250,33 @@ def test_invalid_max_attempts_is_rejected(store):
         )
 
 
+def test_targeted_claim_only_claims_requested_job(store):
+    first_job_id = store.create_notification_job(
+        "pdf_processing_failure", "alert", 1000, 1000
+    )
+    second_job_id = store.create_notification_job(
+        "authentication_failure", "alert", 1001, 1000
+    )
+
+    claimed_jobs = store.claim_notification_jobs(
+        current_timestamp=1000,
+        limit=10,
+        lease_seconds=120,
+        job_id=second_job_id,
+    )
+
+    assert len(claimed_jobs) == 1
+    assert claimed_jobs[0]["id"] == second_job_id
+
+    first_job = store.get_notification_job(first_job_id)
+    second_job = store.get_notification_job(second_job_id)
+
+    assert first_job["claim_token"] is None
+    assert first_job["lease_until"] is None
+
+    assert second_job["claim_token"] is not None
+    assert second_job["lease_until"] == 1120
+
 def test_worker_can_claim_due_notification_job(store):
     job_id = store.create_notification_job(
         "pdf_processing_failure", "alert", 1000, 1000

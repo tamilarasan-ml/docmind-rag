@@ -1,8 +1,9 @@
+import math
 import time
 
 
 class AlertManager:
-    """SQLite-backed threshold and notification manager for DOCMIND."""
+    """Persistent threshold and notification manager for DOCMIND."""
 
     CLAIM_LEASE_SECONDS = 120
 
@@ -10,45 +11,84 @@ class AlertManager:
         self.notifier = notifier
         self.rules = rules
         self.store = store
-        # Injectable clock supports deterministic lease tests.
         self.clock = clock if clock is not None else time.time
 
+    @staticmethod
+    def _valid_threshold(threshold):
+        return (
+            not isinstance(threshold, bool)
+            and isinstance(threshold, int)
+            and threshold >= 1
+        )
+
+    @staticmethod
+    def _valid_window(window):
+        return (
+            not isinstance(window, bool)
+            and isinstance(window, (int, float))
+            and math.isfinite(window)
+            and window >= 0
+        )
+
+    def _events_for_rule(self, event_type, rule, timestamp):
+        """Return eligible event timestamps for the rule's detection mode."""
+        mode = rule.get("detection_mode", "sliding_window")
+        if mode in ("consecutive_failures", "consecutive_evaluation_failures"):
+            events = self.store.get_events_since_reset(event_type)
+        else:
+            events = self.store.get_events(event_type)
+
+        window = rule["window_seconds"]
+        if mode == "consecutive_evaluation_failures" and window == 0:
+            cutoff = float("-inf")
+        else:
+            cutoff = timestamp - window
+
+        return [
+            event_timestamp
+            for event_timestamp in events
+            if cutoff <= event_timestamp <= timestamp
+        ]
+
     def record_event(self, event_type, timestamp, metadata=None):
-        """Persist an event and evaluate its configured threshold."""
+        """Persist a failure/incident event and evaluate its threshold."""
         try:
             rule = self.rules.get(event_type)
             if not rule:
                 return
 
-            window = rule["window_seconds"]
-            threshold = rule["threshold"]
-            severity = rule["severity"]
+            window = rule.get("window_seconds")
+            threshold = rule.get("threshold")
+            severity = rule.get("severity")
+            mode = rule.get("detection_mode", "sliding_window")
 
-            if (
-                isinstance(threshold, bool)
-                or not isinstance(threshold, int)
-                or threshold < 1
+            if not self._valid_threshold(threshold):
+                return
+            if not self._valid_window(window):
+                return
+            if mode not in (
+                "sliding_window",
+                "consecutive_failures",
+                "consecutive_evaluation_failures",
+                "immediate_confirmed_incident",
             ):
                 return
 
-            if (
-                isinstance(window, bool)
-                or not isinstance(window, (int, float))
-                or window < 0
-            ):
-                return
+            # Security/isolation incidents must be explicitly confirmed by a
+            # trusted caller. Do not persist or forward the metadata itself.
+            if mode == "immediate_confirmed_incident":
+                if not isinstance(metadata, dict) or metadata.get("confirmed") is not True:
+                    return
 
             self.store.record_event(event_type, timestamp)
-            self.store.prune_events(event_type, timestamp, window)
 
-            cutoff = timestamp - window
-            recent_events = [
-                event_timestamp
-                for event_timestamp in self.store.get_events(event_type)
-                if cutoff <= event_timestamp <= timestamp
-            ]
+            if mode == "sliding_window":
+                self.store.prune_events(event_type, timestamp, window)
 
-            if len(recent_events) < threshold:
+            eligible_events = self._events_for_rule(
+                event_type, rule, timestamp
+            )
+            if len(eligible_events) < threshold:
                 return
 
             activated = self.store.activate_alert(
@@ -69,30 +109,63 @@ class AlertManager:
             # Alerting must never interrupt the application.
             return
 
-    def evaluate_recovery(self, event_type, timestamp):
-        """Create a persistent recovery notification when the alert clears."""
+    def record_success(self, event_type, timestamp):
+        """Reset only this event type's streak and evaluate alert recovery."""
         try:
             rule = self.rules.get(event_type)
             if not rule:
                 return
 
-            window = rule["window_seconds"]
+            mode = rule.get("detection_mode", "sliding_window")
+            if mode not in (
+                "consecutive_failures",
+                "consecutive_evaluation_failures",
+            ):
+                return
+
+            self.store.reset_event_streak(event_type, timestamp)
+            self.evaluate_recovery(event_type, timestamp)
+        except Exception:
+            # A support/alerting failure must not interrupt the application.
+            return
+
+    def evaluate_recovery(self, event_type, timestamp):
+        """Create a recovery notification when the rule's condition clears."""
+        try:
+            rule = self.rules.get(event_type)
+            if not rule:
+                return
+
+            mode = rule.get("detection_mode", "sliding_window")
+            if mode not in (
+                "sliding_window",
+                "consecutive_failures",
+                "consecutive_evaluation_failures",
+            ):
+                return
+
             threshold = rule["threshold"]
+            window = rule["window_seconds"]
             alert = self.store.get_alert(event_type)
 
             if not alert or alert["status"] != "active":
                 return
 
-            self.store.prune_events(event_type, timestamp, window)
-            cutoff = timestamp - window
+            if mode == "sliding_window":
+                self.store.prune_events(event_type, timestamp, window)
 
-            recent_events = [
-                event_timestamp
-                for event_timestamp in self.store.get_events(event_type)
-                if cutoff <= event_timestamp <= timestamp
-            ]
+            eligible_events = self._events_for_rule(
+                event_type, rule, timestamp
+            )
+            if len(eligible_events) >= threshold:
+                return
 
-            if len(recent_events) >= threshold:
+            # Consecutive-mode recovery is driven by record_success(), which
+            # persists a reset boundary before reaching this evaluation.
+            if mode in (
+                "consecutive_failures",
+                "consecutive_evaluation_failures",
+            ) and eligible_events:
                 return
 
             recovered = self.store.mark_recovered(
@@ -111,8 +184,13 @@ class AlertManager:
         except Exception:
             return
 
-    def process_pending_notifications(self, timestamp, limit=50):
-        """Claim and process due jobs; expired leases may be reclaimed."""
+    def process_pending_notifications(
+        self,
+        timestamp,
+        limit=50,
+        job_id=None,
+    ):
+        """Claim and process due jobs; optionally target one specific job."""
         processed = 0
 
         try:
@@ -120,6 +198,7 @@ class AlertManager:
                 current_timestamp=timestamp,
                 limit=limit,
                 lease_seconds=self.CLAIM_LEASE_SECONDS,
+                job_id=job_id,
             )
 
             for job in jobs:
@@ -127,7 +206,6 @@ class AlertManager:
                     if self._deliver_job(job):
                         processed += 1
                 except Exception:
-                    # Continue processing other claimed jobs.
                     continue
 
         except Exception:
@@ -142,7 +220,7 @@ class AlertManager:
         alert_created_at,
         timestamp,
     ):
-        """Create a persistent job and process due claimed notifications."""
+        """Create a persistent notification job without delivering it."""
         try:
             job_id = self.store.create_notification_job(
                 event_type=event_type,
@@ -154,10 +232,6 @@ class AlertManager:
             if job_id is None:
                 return
 
-            self.process_pending_notifications(
-                timestamp=timestamp,
-                limit=50,
-            )
         except Exception:
             return
 
@@ -189,19 +263,13 @@ class AlertManager:
                 )
             else:
                 return False
-
             success = True
-
         except Exception:
             success = False
 
-        # IMPORTANT:
-        # Capture the time after SMTP returns. The original claim timestamp
-        # may be stale if SMTP delivery takes longer than the lease.
         try:
             completion_timestamp = self.clock()
         except Exception:
-            # Do not use stale time. Let the lease expire naturally.
             return False
 
         return self._record_delivery_result(
@@ -211,13 +279,7 @@ class AlertManager:
             claim_token=claim_token,
         )
 
-    def _record_delivery_result(
-        self,
-        job,
-        timestamp,
-        success,
-        claim_token,
-    ):
+    def _record_delivery_result(self, job, timestamp, success, claim_token):
         """Persist outcome only while this worker owns the active claim."""
         event_type = job["event_type"]
         notification_type = job["notification_type"]
@@ -228,14 +290,10 @@ class AlertManager:
                 timestamp=timestamp,
                 success=success,
                 claim_token=claim_token,
-                error_code=(
-                    None if success else "NOTIFICATION_DELIVERY_FAILED"
-                ),
+                error_code=None if success else "NOTIFICATION_DELIVERY_FAILED",
             )
-
             if not recorded:
                 return False
-
         except Exception:
             return False
 

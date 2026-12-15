@@ -39,3 +39,6 @@ data/eval_report_q19_check.json
 data/JQL_original_verified.pdf
 # Neon test database credentials
 .env.neon-test
+
+# PR-08 isolated Neon test credentials
+.env.neon-test-pr08

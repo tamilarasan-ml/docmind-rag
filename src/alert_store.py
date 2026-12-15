@@ -69,6 +69,19 @@ class AlertStore:
                 """
             )
 
+            # Persist streak-reset boundaries without deleting event history.
+            # last_event_id distinguishes events recorded after a reset even
+            # when they share the reset timestamp.
+            self.connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS alert_event_resets (
+                    event_type TEXT PRIMARY KEY,
+                    last_event_id INTEGER NOT NULL,
+                    reset_at REAL NOT NULL
+                )
+                """
+            )
+
             self.connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS alerts (
@@ -202,6 +215,82 @@ class AlertStore:
                 (event_type,),
             )
             return [row[0] for row in cursor.fetchall()]
+
+    def reset_event_streak(self, event_type, timestamp):
+        """
+        Persist a reset boundary for one event type.
+
+        Historical events are retained. The last event ID makes the boundary
+        unambiguous when events have identical timestamps.
+        """
+        self._validate_event_type(event_type)
+        self._validate_timestamp(timestamp)
+
+        with self._lock:
+            try:
+                self.connection.execute("BEGIN IMMEDIATE")
+
+                row = self.connection.execute(
+                    """
+                    SELECT COALESCE(MAX(id), 0) AS last_event_id
+                    FROM alert_events
+                    WHERE event_type = ?
+                    """,
+                    (event_type,),
+                ).fetchone()
+
+                self.connection.execute(
+                    """
+                    INSERT INTO alert_event_resets (
+                        event_type,
+                        last_event_id,
+                        reset_at
+                    )
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(event_type) DO UPDATE SET
+                        last_event_id = excluded.last_event_id,
+                        reset_at = excluded.reset_at
+                    """,
+                    (event_type, row["last_event_id"], timestamp),
+                )
+                self.connection.commit()
+            except Exception:
+                self.connection.rollback()
+                raise
+
+    def get_events_since_reset(self, event_type):
+        """
+        Return events recorded after the latest reset boundary.
+
+        Results are ordered by insertion ID so callers can evaluate a true
+        consecutive sequence. Events timestamped before the reset are
+        excluded, including late-arriving out-of-order events.
+        """
+        self._validate_event_type(event_type)
+
+        with self._lock:
+            # Read the reset boundary and matching events in one SQL statement.
+            # SQLite therefore evaluates both sides against one statement
+            # snapshot, even when another connection resets this event type.
+            cursor = self.connection.execute(
+                """
+                SELECT event.timestamp
+                FROM alert_events AS event
+                LEFT JOIN alert_event_resets AS reset
+                    ON reset.event_type = event.event_type
+                WHERE event.event_type = ?
+                  AND (
+                      reset.event_type IS NULL
+                      OR (
+                          event.id > reset.last_event_id
+                          AND event.timestamp >= reset.reset_at
+                      )
+                  )
+                ORDER BY event.id ASC
+                """,
+                (event_type,),
+            )
+            return [row["timestamp"] for row in cursor.fetchall()]
 
     def prune_events(self, event_type, current_timestamp, window_seconds):
         """Delete events older than the specified sliding time window."""
@@ -469,12 +558,13 @@ class AlertStore:
         current_timestamp,
         limit=50,
         lease_seconds=120,
+        job_id=None,
     ):
         """
         Atomically claim due jobs for one worker.
 
         Jobs with expired leases can be reclaimed after a worker stops
-        processing them.
+        processing them. When job_id is supplied, only that job is eligible.
         """
         self._validate_timestamp(
             current_timestamp,
@@ -498,32 +588,40 @@ class AlertStore:
 
         claimed_jobs = []
 
+        query = """
+            SELECT id
+            FROM notification_jobs
+            WHERE status = 'pending'
+            AND next_attempt_at <= ?
+            AND (
+                lease_until IS NULL
+                OR lease_until <= ?
+            )
+        """
+
+        params = [current_timestamp, current_timestamp]
+
+        if job_id is not None:
+            query += " AND id = ?"
+            params.append(job_id)
+
+        query += """
+            ORDER BY next_attempt_at ASC, id ASC
+            LIMIT ?
+        """
+        params.append(limit)
+
         with self._lock:
             try:
                 self.connection.execute("BEGIN IMMEDIATE")
 
                 rows = self.connection.execute(
-                    """
-                    SELECT id
-                    FROM notification_jobs
-                    WHERE status = 'pending'
-                      AND next_attempt_at <= ?
-                      AND (
-                          lease_until IS NULL
-                          OR lease_until <= ?
-                      )
-                    ORDER BY next_attempt_at ASC, id ASC
-                    LIMIT ?
-                    """,
-                    (
-                        current_timestamp,
-                        current_timestamp,
-                        limit,
-                    ),
+                    query,
+                    tuple(params),
                 ).fetchall()
 
                 for row in rows:
-                    job_id = row["id"]
+                    claimed_job_id = row["id"]
                     claim_token = uuid.uuid4().hex
                     lease_until = current_timestamp + lease_seconds
 
@@ -533,16 +631,16 @@ class AlertStore:
                         SET claim_token = ?,
                             lease_until = ?
                         WHERE id = ?
-                          AND status = 'pending'
-                          AND (
-                              lease_until IS NULL
-                              OR lease_until <= ?
-                          )
+                        AND status = 'pending'
+                        AND (
+                            lease_until IS NULL
+                            OR lease_until <= ?
+                        )
                         """,
                         (
                             claim_token,
                             lease_until,
-                            job_id,
+                            claimed_job_id,
                             current_timestamp,
                         ),
                     )
@@ -556,7 +654,7 @@ class AlertStore:
                         FROM notification_jobs
                         WHERE id = ?
                         """,
-                        (job_id,),
+                        (claimed_job_id,),
                     ).fetchone()
 
                     claimed_jobs.append(dict(job))
@@ -567,6 +665,7 @@ class AlertStore:
             except Exception:
                 self.connection.rollback()
                 raise
+
 
     # ---------------------------------------------------------
     # Notification attempt tracking

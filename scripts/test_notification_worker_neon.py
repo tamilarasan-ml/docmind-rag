@@ -2,7 +2,7 @@
 """Safely test DOCMIND's notification worker against the isolated Neon test DB.
 
 Supports:
-- Local execution using .env.neon-test.
+- Local execution using .env.neon-test-pr08.
 - GitHub Actions using environment variables populated from GitHub Secrets.
 - Exact validation of the approved Neon test hostname, database and role.
 - No real SMTP or email activity (mock notifier only).
@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 from unittest.mock import MagicMock
+import traceback
 
 from dotenv import load_dotenv
 
@@ -25,14 +26,14 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-ENV_FILE = PROJECT_ROOT / ".env.neon-test"
+ENV_FILE = PROJECT_ROOT / ".env.neon-test-pr08"
 
 EXPECTED_CONFIRMATION = "I_VERIFIED_THIS_IS_AN_ISOLATED_TEST_DATABASE"
-EXPECTED_DATABASE = "neondb"
+EXPECTED_DATABASE = "docmind_test_app"
 EXPECTED_HOST = (
     "ep-wild-base-bixnfq0p-pooler.c-5.ap-southeast-1.aws.neon.tech"
 )
-EXPECTED_ROLE = "docmind_test_app"
+EXPECTED_ROLE = "docmind_pr08_test"
 
 
 def stop(message):
@@ -127,19 +128,6 @@ def main():
     try:
         verify_database_identity(setup_store)
 
-        # Refuse to consume unrelated pending work.
-        existing_due_jobs = setup_store.get_due_notification_jobs(
-            current_timestamp=time.time(),
-            limit=1000,
-        )
-
-        if existing_due_jobs:
-            stop(
-                "Due pending jobs already exist in the test database. "
-                "No new test job was created and the worker was not run. "
-                "Review the test queue before retrying."
-            )
-
         created_at = time.time()
 
         job_id = setup_store.create_notification_job(
@@ -165,6 +153,7 @@ def main():
         database_url=database_url,
         notifier=mock_notifier,
         store_factory=PostgresAlertStore,
+        job_id=job_id,
     )
 
     if recorded_job_attempts != 1:
@@ -174,6 +163,7 @@ def main():
         )
 
     mock_notifier.send_alert.assert_called_once()
+    mock_notifier.send_recovery.assert_not_called()
 
     # Reconnect and verify persisted results.
     verify_store = PostgresAlertStore(
@@ -223,6 +213,7 @@ def main():
         print("Lease cleared: YES")
         print("Attempt history persisted: YES")
         print("Mock notifier called once: YES")
+        print("Mock recovery notifier not called: YES")
         print("Real email sent: NO")
 
     finally:
@@ -233,9 +224,10 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        # Never print raw exception text or connection information.
         print()
         print("WORKER INTEGRATION TEST: FAILED")
         print(f"Failure type: {type(exc).__name__}")
+        traceback.print_tb(exc.__traceback__)
+        print("Exception details hidden for security.")
         print("Production database access was not intentionally configured.")
         sys.exit(1)

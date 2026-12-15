@@ -160,6 +160,12 @@ The separate retrieval experiment and the 26-question full evaluation use differ
 - Latency, p95 response time, cost per query, concurrency, uptime, user satisfaction, adoption and ROI are not established.
 - Results have not established generalization to larger or more representative document collections.
 - The saved evaluation describes an existing run; it should not be represented as a fresh rerun.
+- Alert rules for application health, authentication, PDF processing, Azure service failures, citation-grounding regression and security incidents include pending integrations; configured rules do not establish that all event sources are instrumented.
+- Real SMTP delivery has not been tested; notification worker integration was validated using a mocked notifier.
+- Consecutive-failure event records currently require a defined retention and cleanup policy.
+- Security incident confirmation depends on a trusted caller supplying the confirmation metadata; this flag is not an independent authentication or authorization control.
+- Azure-side retention and abuse-monitoring settings remain deferred for post-MVP verification and must not be treated as verified.
+- PR-08 testing used an isolated Neon test database. It does not establish production database readiness or authorize production deployment.
 
 ## 8. Roadmap: Evidence Before Scale
 
@@ -198,8 +204,13 @@ flowchart TD
 
 ### Priority 4 — Operational readiness
 
+- Implement application alert rules, notification job processing, persistent alert storage and worker-level failure handling.
+- Validate alerting and notification workflows through automated tests and an isolated PostgreSQL integration environment.
+- Define and verify event-retention and cleanup policies.
+- Integrate pending alert sources, including application health checks, authentication, document processing and Azure service failures.
+- Validate real notification delivery and operational recovery procedures before production use.
 - Measure latency, p95 response time, cost per query, reliability and failure behavior.
-- Add appropriate monitoring and operational ownership before broader deployment.
+- Establish monitoring ownership and production operational procedures before broader deployment.
 - Revisit architecture and scale only when evaluation and user evidence justify the investment.
 
 ## 9. Technology Stack
@@ -295,7 +306,15 @@ docmind-rag/
 
 ## Current Status
 
-DOCMIND has a working prototype flow and saved evaluation artifacts described above. The next milestone is to improve reproducibility, resolve the citation-support issue, expand representative evaluation and validate user value before making production-readiness or ROI claims.
+DOCMIND has a working RAG prototype with saved evaluation artifacts and an implemented application alerting and notification foundation.
+
+PR-08 automated regression testing completed with **396 tests passed, zero failures and zero skipped tests**, including PostgreSQL alert-store integration coverage. A separate Neon worker integration test also passed using a mocked notifier; no real email was sent. The full regression run reported one third-party AnyIO pytest-plugin deprecation warning.
+
+The alerting foundation includes configurable alert rules, persistent alert storage, notification job processing and worker integration. However, several alert-source integrations remain pending, real SMTP delivery has not been validated, and event-retention policies require further definition.
+
+Earlier readiness gaps remain open, including the citation-support issue in the saved evaluation, clean-environment installation and full end-to-end rebuild evidence, representative user validation, and operational performance measurements.
+
+Azure-side retention and abuse-monitoring verification remains deferred until post-MVP. PR-08 test completion does not constitute production-readiness approval. Production deployment remains out of scope until the outstanding evidence and operational controls have been validated.
 
 ---
 

@@ -117,6 +117,13 @@ class PostgresAlertStore:
             ON alert_events (event_type, timestamp)
             """,
             """
+            CREATE TABLE IF NOT EXISTS alert_event_resets (
+                event_type TEXT PRIMARY KEY,
+                last_event_id BIGINT NOT NULL,
+                reset_at DOUBLE PRECISION NOT NULL
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS alerts (
                 event_type TEXT PRIMARY KEY,
                 severity TEXT NOT NULL,
@@ -204,6 +211,17 @@ class PostgresAlertStore:
 
         with self.pool.connection() as connection:
             with connection.cursor() as cursor:
+                # Serialize event insertion with streak resets for this event
+                # type so a concurrent event cannot fall on the wrong side
+                # of a reset boundary.
+                cursor.execute(
+                    """
+                    SELECT pg_advisory_xact_lock(
+                        hashtextextended(%s, 0)
+                    )
+                    """,
+                    (event_type,),
+                )
                 cursor.execute(
                     """
                     INSERT INTO alert_events (event_type, timestamp)
@@ -211,6 +229,75 @@ class PostgresAlertStore:
                     """,
                     (event_type, timestamp),
                 )
+
+    def reset_event_streak(self, event_type, timestamp):
+        """Persist a reset boundary without deleting historical events."""
+        self._validate_event_type(event_type)
+        self._validate_timestamp(timestamp)
+
+        with self.pool.connection() as connection:
+            with connection.cursor() as cursor:
+                # Use the same per-event lock as record_event. The event ID
+                # boundary also handles events sharing the reset timestamp.
+                cursor.execute(
+                    """
+                    SELECT pg_advisory_xact_lock(
+                        hashtextextended(%s, 0)
+                    )
+                    """,
+                    (event_type,),
+                )
+                cursor.execute(
+                    """
+                    SELECT COALESCE(MAX(id), 0) AS last_event_id
+                    FROM alert_events
+                    WHERE event_type = %s
+                    """,
+                    (event_type,),
+                )
+                row = cursor.fetchone()
+                last_event_id = row["last_event_id"]
+
+                cursor.execute(
+                    """
+                    INSERT INTO alert_event_resets (
+                        event_type,
+                        last_event_id,
+                        reset_at
+                    )
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (event_type) DO UPDATE SET
+                        last_event_id = EXCLUDED.last_event_id,
+                        reset_at = EXCLUDED.reset_at
+                    """,
+                    (event_type, last_event_id, timestamp),
+                )
+
+    def get_events_since_reset(self, event_type):
+        """Return events after the persisted reset boundary, in event order."""
+        self._validate_event_type(event_type)
+
+        with self.pool.connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT events.timestamp
+                    FROM alert_events AS events
+                    LEFT JOIN alert_event_resets AS resets
+                      ON resets.event_type = events.event_type
+                    WHERE events.event_type = %s
+                      AND (
+                          resets.event_type IS NULL
+                          OR (
+                              events.id > resets.last_event_id
+                              AND events.timestamp >= resets.reset_at
+                          )
+                      )
+                    ORDER BY events.id ASC
+                    """,
+                    (event_type,),
+                )
+                return [row["timestamp"] for row in cursor.fetchall()]
 
     def get_events(self, event_type):
         """Return persisted timestamps in chronological order."""
@@ -513,13 +600,13 @@ class PostgresAlertStore:
         current_timestamp,
         limit=50,
         lease_seconds=120,
+        job_id=None,
     ):
         """
         Atomically claim due jobs for one worker.
 
-        Rows are locked with SKIP LOCKED. A fresh Python UUID is assigned
-        to each claimed row before the transaction commits. Expired leases
-        can be reclaimed by another worker.
+        When job_id is supplied, only that job is eligible.
+        Otherwise, normal batch processing is preserved.
         """
         self._validate_timestamp(
             current_timestamp,
@@ -543,28 +630,33 @@ class PostgresAlertStore:
 
         lease_until = current_timestamp + lease_seconds
 
+        query = """
+            SELECT *
+            FROM notification_jobs
+            WHERE status = 'pending'
+            AND next_attempt_at <= %s
+            AND (
+                lease_until IS NULL
+                OR lease_until <= %s
+            )
+        """
+
+        params = [current_timestamp, current_timestamp]
+
+        if job_id is not None:
+            query += " AND id = %s"
+            params.append(job_id)
+
+        query += """
+            ORDER BY next_attempt_at ASC, id ASC
+            LIMIT %s
+            FOR UPDATE SKIP LOCKED
+        """
+        params.append(limit)
+
         with self.pool.connection() as connection:
             with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    SELECT *
-                    FROM notification_jobs
-                    WHERE status = 'pending'
-                      AND next_attempt_at <= %s
-                      AND (
-                          lease_until IS NULL
-                          OR lease_until <= %s
-                      )
-                    ORDER BY next_attempt_at ASC, id ASC
-                    LIMIT %s
-                    FOR UPDATE SKIP LOCKED
-                    """,
-                    (
-                        current_timestamp,
-                        current_timestamp,
-                        limit,
-                    ),
-                )
+                cursor.execute(query, tuple(params))
                 selected_jobs = cursor.fetchall()
                 claimed_jobs = []
 
@@ -577,16 +669,19 @@ class PostgresAlertStore:
                         SET claim_token = %s,
                             lease_until = %s
                         WHERE id = %s
-                          AND status = 'pending'
+                        AND status = 'pending'
                         RETURNING *
                         """,
                         (claim_token, lease_until, job["id"]),
                     )
+
                     claimed = cursor.fetchone()
+
                     if claimed:
                         claimed_jobs.append(dict(claimed))
 
                 return claimed_jobs
+
 
     # ---------------------------------------------------------
     # Notification attempt tracking

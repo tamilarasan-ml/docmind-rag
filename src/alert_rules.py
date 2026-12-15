@@ -1,4 +1,3 @@
-
 """Centralised DOCMIND PR-08 alert rule definitions.
 
 These are approved initial requirements. They are not proof that
@@ -10,7 +9,7 @@ ALERT_RULES = {
         "threshold": 3,
         "window_seconds": 180,
         "severity": "SEV-1",
-        "detection_mode": "sliding_window",
+        "detection_mode": "consecutive_failures",
         "description": "Three consecutive failed health checks.",
         "check_interval_seconds": 60,
         "implementation_status": "pending_external_health_checker",

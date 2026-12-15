@@ -70,11 +70,13 @@ def get_batch_size():
     return batch_size
 
 
+
 def run_worker(
     database_url=None,
     notifier=None,
     store_factory=PostgresAlertStore,
     clock=None,
+    job_id=None,
 ):
     """Run one notification-processing cycle.
 
@@ -115,6 +117,7 @@ def run_worker(
         recorded_job_attempts = manager.process_pending_notifications(
             timestamp=current_timestamp,
             limit=batch_size,
+            job_id=job_id,
         )
 
         logger.info(
@@ -129,6 +132,7 @@ def run_worker(
         if store is not None:
             store.close()
             logger.info("Notification worker database pool closed")
+
 
 
 def main():

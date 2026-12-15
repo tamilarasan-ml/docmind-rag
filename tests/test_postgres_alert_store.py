@@ -6,7 +6,8 @@ Set all four variables only after creating an isolated Neon test branch/database
   DOCMIND_TEST_DATABASE_HOST
   DOCMIND_TEST_DATABASE_CONFIRM=I_VERIFIED_THIS_IS_AN_ISOLATED_TEST_DATABASE
 
-The suite checks the connected database name before creating/migrating tables.
+The suite checks the configured host/database name before opening a pool, then
+checks the connected database name and role before creating/migrating tables.
 It never DROP or TRUNCATE tables; unique event names isolate test records.
 
 Run: pytest -q tests/test_postgres_alert_store.py
@@ -51,13 +52,19 @@ def _validate_test_database_configuration():
             "the exact isolated Neon endpoint hostname"
         )
 
-    # Compare the configured connection target without printing the URL or
-    # credentials. Neon branches normally have distinct endpoint hostnames.
-    configured_host = conninfo_to_dict(DATABASE_URL).get("host", "")
+    connection_options = conninfo_to_dict(DATABASE_URL)
+    configured_host = connection_options.get("host", "")
     if configured_host.strip().lower() != EXPECTED_DATABASE_HOST.strip().lower():
         raise RuntimeError(
             "Refusing PostgreSQL tests: connection hostname does not match "
             "DOCMIND_TEST_DATABASE_HOST"
+        )
+
+    configured_database_name = connection_options.get("dbname", "")
+    if configured_database_name != EXPECTED_DATABASE_NAME:
+        raise RuntimeError(
+            "Refusing PostgreSQL tests: configured database name does not match "
+            "DOCMIND_TEST_DATABASE_NAME"
         )
 
 
@@ -82,10 +89,10 @@ def store():
                 "match DOCMIND_TEST_DATABASE_NAME"
             )
 
-        if actual_role != "docmind_test_app":
+        if actual_role != "docmind_pr08_test":
             raise RuntimeError(
                 "Refusing PostgreSQL tests: connected role is not "
-                "docmind_test_app"
+                "docmind_pr08_test"
             )
 
         instance.initialize_schema()
@@ -100,7 +107,11 @@ def unique_event():
 
 def test_initializes_required_tables(store):
     expected = {
-        "alert_events", "alerts", "notification_jobs", "notification_attempts"
+        "alert_events",
+        "alert_event_resets",
+        "alerts",
+        "notification_jobs",
+        "notification_attempts",
     }
     with store.pool.connection() as connection:
         with connection.cursor() as cursor:
@@ -140,6 +151,87 @@ def test_event_types_are_isolated(store):
     assert store.get_events(second) == [2]
 
 
+def test_reset_event_streak_preserves_history_and_excludes_prior_events(store):
+    event = unique_event()
+    store.record_event(event, 100)
+    store.record_event(event, 110)
+
+    store.reset_event_streak(event, 120)
+
+    assert store.get_events(event) == [100, 110]
+    assert store.get_events_since_reset(event) == []
+
+
+def test_reset_event_streak_includes_later_event_with_same_timestamp(store):
+    event = unique_event()
+    store.record_event(event, 120)
+
+    store.reset_event_streak(event, 120)
+    store.record_event(event, 120)
+
+    assert store.get_events_since_reset(event) == [120]
+    assert store.get_events(event) == [120, 120]
+
+
+def test_reset_event_streak_isolated_by_event_type(store):
+    first, second = unique_event(), unique_event()
+    store.record_event(first, 100)
+    store.record_event(second, 100)
+
+    store.reset_event_streak(first, 110)
+
+    assert store.get_events_since_reset(first) == []
+    assert store.get_events_since_reset(second) == [100]
+
+
+def test_reset_event_streak_boundary_persists_in_database(store):
+    event = unique_event()
+    store.record_event(event, 100)
+    store.reset_event_streak(event, 110)
+    store.record_event(event, 120)
+
+    # Read through a separate store instance to verify that the reset
+    # boundary is database-persisted rather than held in process memory.
+    second_store = PostgresAlertStore(
+        DATABASE_URL, min_size=1, max_size=2, timeout=10
+    )
+    try:
+        assert second_store.get_events_since_reset(event) == [120]
+    finally:
+        second_store.close()
+
+
+def test_concurrent_event_record_and_streak_reset_are_serialized(store):
+    """A racing event is either before or after the reset, never half-applied."""
+    event = unique_event()
+    barrier = threading.Barrier(2)
+
+    def record():
+        barrier.wait(timeout=5)
+        store.record_event(event, 200)
+
+    def reset():
+        barrier.wait(timeout=5)
+        store.reset_event_streak(event, 200)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        record_future = executor.submit(record)
+        reset_future = executor.submit(reset)
+        record_future.result(timeout=15)
+        reset_future.result(timeout=15)
+
+    assert store.get_events(event) == [200]
+
+    events_since_reset = store.get_events_since_reset(event)
+    assert events_since_reset in ([], [200])
+
+    # The event must be durably present. Depending on which transaction gets
+    # the per-event advisory lock first, it is either before the reset boundary
+    # (excluded) or after it (included).
+    assert store.get_events(event) == [200]
+    assert store.get_events_since_reset(event) in ([], [200])
+
+
 def test_alert_activation_deduplication_and_recovery(store):
     event = unique_event()
     assert store.activate_alert(event, "SEV-2", 100) is True
@@ -150,7 +242,6 @@ def test_alert_activation_deduplication_and_recovery(store):
     alert = store.get_alert(event)
     assert alert["status"] == "recovered"
     assert alert["recovered_at"] == 120
-
 
 
 def test_concurrent_first_activation_creates_only_one_active_alert(store):
@@ -172,6 +263,7 @@ def test_concurrent_first_activation_creates_only_one_active_alert(store):
     alert = store.get_alert(event)
     assert alert is not None
     assert alert["status"] == "active"
+
 
 def test_recovered_alert_can_be_activated_again(store):
     event = unique_event()
@@ -225,6 +317,36 @@ def test_failed_job_retry_schedule_and_exhaustion(store):
     assert saved["status"] == "failed"
     assert saved["attempts"] == 3
     assert len(store.get_notification_attempts(job_id)) == 3
+
+def test_targeted_claim_only_claims_requested_job(store):
+    first_event = unique_event()
+    second_event = unique_event()
+
+    first_job_id = store.create_notification_job(
+        first_event, "alert", 1000, 1000
+    )
+    second_job_id = store.create_notification_job(
+        second_event, "alert", 1000, 1000
+    )
+
+    claimed = store.claim_notification_jobs(
+        1000,
+        limit=10,
+        lease_seconds=120,
+        job_id=second_job_id,
+    )
+
+    assert [job["id"] for job in claimed] == [second_job_id]
+
+    first_job = store.get_notification_job(first_job_id)
+    second_job = store.get_notification_job(second_job_id)
+
+    assert first_job["claim_token"] is None
+    assert first_job["lease_until"] is None
+
+    assert second_job["claim_token"] is not None
+    assert second_job["lease_until"] == 1120
+
 
 
 def test_successful_delivery_marks_job_sent_and_clears_lease(store):
@@ -294,3 +416,33 @@ def test_invalid_inputs_are_rejected(store):
         store.claim_notification_jobs(100, lease_seconds=0)
     with pytest.raises(ValueError):
         store.create_notification_job(unique_event(), "unknown", 100, 100)
+
+
+def test_event_recorded_before_reset_is_excluded_from_new_streak(store):
+    event = unique_event()
+
+    # First transaction: record the event.
+    store.record_event(event, 100)
+
+    # Second transaction: reset the streak.
+    store.reset_event_streak(event, 200)
+
+    # Historical data must remain intact.
+    assert store.get_events(event) == [100]
+
+    # The earlier event must not count towards the new streak.
+    assert store.get_events_since_reset(event) == []
+
+
+def test_event_recorded_after_reset_is_included_in_new_streak(store):
+    event = unique_event()
+
+    # First transaction: establish the reset boundary.
+    store.reset_event_streak(event, 200)
+
+    # Second transaction: record an event at the exact reset timestamp.
+    store.record_event(event, 200)
+
+    # The new event must count because its database ID is after the
+    # reset boundary, even though its timestamp equals reset_at.
+    assert store.get_events_since_reset(event) == [200]
