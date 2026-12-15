@@ -341,6 +341,126 @@ class PostgresAlertStore:
                     (event_type, cutoff),
                 )
 
+    def cleanup_retention(
+        self,
+        current_timestamp,
+        event_retention_seconds,
+        notification_retention_seconds,
+        batch_size=500,
+    ):
+        """Delete safely expired event history and terminal notification jobs."""
+        self._validate_timestamp(current_timestamp, "current_timestamp")
+
+        for value, name in (
+            (event_retention_seconds, "event_retention_seconds"),
+            (notification_retention_seconds, "notification_retention_seconds"),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a non-negative number")
+
+        if (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size <= 0
+        ):
+            raise ValueError("batch_size must be a positive integer")
+
+        event_cutoff = current_timestamp - event_retention_seconds
+        notification_cutoff = (
+            current_timestamp - notification_retention_seconds
+        )
+
+        with self.pool.connection() as connection:
+            with connection.cursor() as cursor:
+                # Delete only events safely before the current reset boundary.
+                cursor.execute(
+                    """
+                    SELECT event.id
+                    FROM alert_events AS event
+                    INNER JOIN alert_event_resets AS reset
+                        ON reset.event_type = event.event_type
+                    WHERE event.id <= reset.last_event_id
+                      AND event.timestamp < %s
+                    ORDER BY event.id ASC
+                    LIMIT %s
+                    FOR UPDATE OF event SKIP LOCKED
+                    """,
+                    (event_cutoff, batch_size),
+                )
+                event_ids = [row["id"] for row in cursor.fetchall()]
+
+                events_deleted = 0
+
+                if event_ids:
+                    cursor.execute(
+                        """
+                        DELETE FROM alert_events
+                        WHERE id = ANY(%s)
+                        """,
+                        (event_ids,),
+                    )
+                    events_deleted = cursor.rowcount
+
+                # Select only expired terminal jobs without active leases.
+                cursor.execute(
+                    """
+                    SELECT id
+                    FROM notification_jobs
+                    WHERE (
+                        (status = 'sent' AND sent_at < %s)
+                        OR (
+                            status = 'failed'
+                            AND attempts >= max_attempts
+                            AND last_attempt_at < %s
+                        )
+                    )
+                      AND claim_token IS NULL
+                      AND lease_until IS NULL
+                    ORDER BY id ASC
+                    LIMIT %s
+                    FOR UPDATE SKIP LOCKED
+                    """,
+                    (
+                        notification_cutoff,
+                        notification_cutoff,
+                        batch_size,
+                    ),
+                )
+                job_ids = [row["id"] for row in cursor.fetchall()]
+
+                attempts_deleted = 0
+                jobs_deleted = 0
+
+                if job_ids:
+                    cursor.execute(
+                        """
+                        DELETE FROM notification_attempts
+                        WHERE job_id = ANY(%s)
+                        """,
+                        (job_ids,),
+                    )
+                    attempts_deleted = cursor.rowcount
+
+                    cursor.execute(
+                        """
+                        DELETE FROM notification_jobs
+                        WHERE id = ANY(%s)
+                        """,
+                        (job_ids,),
+                    )
+                    jobs_deleted = cursor.rowcount
+
+                return {
+                    "events_deleted": events_deleted,
+                    "notification_jobs_deleted": jobs_deleted,
+                    "notification_attempts_deleted": attempts_deleted,
+                }
+
     # ---------------------------------------------------------
     # Alert state
     # ---------------------------------------------------------

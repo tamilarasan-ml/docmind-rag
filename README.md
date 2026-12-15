@@ -162,7 +162,8 @@ The separate retrieval experiment and the 26-question full evaluation use differ
 - The saved evaluation describes an existing run; it should not be represented as a fresh rerun.
 - Alert rules for application health, authentication, PDF processing, Azure service failures, citation-grounding regression and security incidents include pending integrations; configured rules do not establish that all event sources are instrumented.
 - Real SMTP delivery has not been tested; notification worker integration was validated using a mocked notifier.
-- Consecutive-failure event records currently require a defined retention and cleanup policy.
+- SQLite and PostgreSQL now implement bounded retention cleanup. The agreed policy targets 30-day retention for eligible pre-reset event history and 90-day retention for terminal notification jobs. Current streak events, reset boundaries, active alerts, pending jobs and leased jobs are protected.
+- Retention cleanup is not yet scheduled or enabled in production. Retention durations are supplied by the maintenance caller.
 - Security incident confirmation depends on a trusted caller supplying the confirmation metadata; this flag is not an independent authentication or authorization control.
 - Azure-side retention and abuse-monitoring settings remain deferred for post-MVP verification and must not be treated as verified.
 - PR-08 testing used an isolated Neon test database. It does not establish production database readiness or authorize production deployment.
@@ -206,7 +207,8 @@ flowchart TD
 
 - Implement application alert rules, notification job processing, persistent alert storage and worker-level failure handling.
 - Validate alerting and notification workflows through automated tests and an isolated PostgreSQL integration environment.
-- Define and verify event-retention and cleanup policies.
+- Implement and test bounded event-history and terminal notification-job retention cleanup across SQLite and PostgreSQL.
+- Configure and validate a scheduled maintenance process before production use.
 - Integrate pending alert sources, including application health checks, authentication, document processing and Azure service failures.
 - Validate real notification delivery and operational recovery procedures before production use.
 - Measure latency, p95 response time, cost per query, reliability and failure behavior.
@@ -308,9 +310,15 @@ docmind-rag/
 
 DOCMIND has a working RAG prototype with saved evaluation artifacts and an implemented application alerting and notification foundation.
 
-PR-08 automated regression testing completed with **396 tests passed, zero failures and zero skipped tests**, including PostgreSQL alert-store integration coverage. A separate Neon worker integration test also passed using a mocked notifier; no real email was sent. The full regression run reported one third-party AnyIO pytest-plugin deprecation warning.
+PR-08 automated regression testing completed with **424 tests passed, zero failures and zero skipped tests**, including 53 subtests. The PostgreSQL alert-store suite passed 36 tests. The full regression reported one third-party AnyIO pytest-plugin deprecation warning.
 
-The alerting foundation includes configurable alert rules, persistent alert storage, notification job processing and worker integration. However, several alert-source integrations remain pending, real SMTP delivery has not been validated, and event-retention policies require further definition.
+The alerting foundation includes configurable alert rules, persistent SQLite and PostgreSQL alert storage, notification job processing, retry and attempt history, and worker integration.
+
+**Retention implementation:** Both SQLite and PostgreSQL now support bounded cleanup of eligible pre-reset event history and terminal notification jobs. The policy targets 30-day retention for eligible pre-reset event history and 90-day retention for terminal notification jobs. Current streak events, reset boundaries, active alerts, pending jobs and leased jobs are protected. Events without a reset boundary are retained to preserve streak semantics. Notification attempts are deleted before their parent jobs.
+
+Retention cleanup has passed automated tests against both database backends. However, a scheduled maintenance process has not yet been configured, and production cleanup remains disabled.
+
+Several alert-source integrations remain pending, real SMTP delivery has not been validated, and operational recovery procedures still require testing.
 
 Earlier readiness gaps remain open, including the citation-support issue in the saved evaluation, clean-environment installation and full end-to-end rebuild evidence, representative user validation, and operational performance measurements.
 

@@ -402,3 +402,155 @@ def test_empty_claim_token_is_rejected(store):
             success=True,
             claim_token="",
         )
+
+def test_cleanup_deletes_old_terminal_jobs_and_attempt_history(store):
+    job_id = store.create_notification_job(
+        event_type="retention_sent",
+        notification_type="alert",
+        alert_created_at=100,
+        current_timestamp=100,
+    )
+
+    _record_attempt(store, job_id, 110, success=True)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=500,
+    )
+
+    assert result["notification_jobs_deleted"] == 1
+    assert result["notification_attempts_deleted"] == 1
+
+
+def test_cleanup_preserves_pending_notification_jobs(store):
+    job_id = store.create_notification_job(
+        event_type="retention_pending",
+        notification_type="alert",
+        alert_created_at=100,
+        current_timestamp=100,
+    )
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=500,
+    )
+
+    assert result["notification_jobs_deleted"] == 0
+    assert result["notification_attempts_deleted"] == 0
+
+    job = store.get_notification_job(job_id)
+
+    assert job is not None
+    assert job["id"] == job_id
+    assert job["status"] == "pending"
+
+def test_cleanup_preserves_recently_sent_notification_job(store):
+    job_id = store.create_notification_job(
+        event_type="retention_recent_sent",
+        notification_type="alert",
+        alert_created_at=900,
+        current_timestamp=900,
+    )
+
+    _record_attempt(store, job_id, 950, success=True)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=500,
+    )
+
+    assert result["notification_jobs_deleted"] == 0
+    assert result["notification_attempts_deleted"] == 0
+
+    job = store.get_notification_job(job_id)
+    assert job is not None
+    assert job["status"] == "sent"
+
+def test_cleanup_deletes_old_terminal_failed_job(store):
+    job_id = store.create_notification_job(
+        event_type="retention_failed",
+        notification_type="alert",
+        alert_created_at=100,
+        current_timestamp=100,
+        max_attempts=1,
+    )
+
+    _record_attempt(store, job_id, 110, success=False)
+
+    job = store.get_notification_job(job_id)
+    assert job["status"] == "failed"
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=500,
+    )
+
+    assert result["notification_jobs_deleted"] == 1
+    assert store.get_notification_job(job_id) is None
+
+def test_cleanup_preserves_leased_notification_job(store):
+    job_id = store.create_notification_job(
+        event_type="retention_leased",
+        notification_type="alert",
+        alert_created_at=100,
+        current_timestamp=100,
+    )
+
+    claimed = store.claim_notification_jobs(
+        100,
+        limit=10,
+        lease_seconds=120,
+    )
+
+    assert any(job["id"] == job_id for job in claimed)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=500,
+    )
+
+    assert result["notification_jobs_deleted"] == 0
+
+    job = store.get_notification_job(job_id)
+    assert job is not None
+    assert job["status"] == "pending"
+    assert job["claim_token"] is not None
+
+def test_cleanup_respects_notification_job_batch_size(store):
+    job_ids = []
+
+    for index in range(3):
+        job_id = store.create_notification_job(
+            event_type=f"retention_batch_{index}",
+            notification_type="alert",
+            alert_created_at=100,
+            current_timestamp=100,
+        )
+        _record_attempt(store, job_id, 110, success=True)
+        job_ids.append(job_id)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=2,
+    )
+
+    assert result["notification_jobs_deleted"] == 2
+
+    remaining = [
+        job_id
+        for job_id in job_ids
+        if store.get_notification_job(job_id) is not None
+    ]
+    assert len(remaining) == 1

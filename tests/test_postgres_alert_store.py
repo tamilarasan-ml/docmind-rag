@@ -23,6 +23,7 @@ import pytest
 from psycopg.conninfo import conninfo_to_dict
 
 from postgres_alert_store import PostgresAlertStore
+from tests.test_notification_jobs import _record_attempt
 
 DATABASE_URL = os.getenv("DOCMIND_TEST_DATABASE_URL")
 EXPECTED_DATABASE_NAME = os.getenv("DOCMIND_TEST_DATABASE_NAME")
@@ -298,7 +299,10 @@ def test_failed_job_retry_schedule_and_exhaustion(store):
 
     for timestamp, expected_next in ((1000, 1060), (1060, 1360)):
         claimed = store.claim_notification_jobs(
-            timestamp, limit=10, lease_seconds=120
+            timestamp,
+            limit=10,
+            lease_seconds=120,
+            job_id=job_id,
         )
         job = next(item for item in claimed if item["id"] == job_id)
         assert store.record_job_attempt(
@@ -308,7 +312,13 @@ def test_failed_job_retry_schedule_and_exhaustion(store):
         assert saved["status"] == "pending"
         assert saved["next_attempt_at"] == expected_next
 
-    claimed = store.claim_notification_jobs(1360, limit=10, lease_seconds=120)
+    claimed = store.claim_notification_jobs(
+        1360,
+        limit=10,
+        lease_seconds=120,
+        job_id=job_id,
+    )
+
     job = next(item for item in claimed if item["id"] == job_id)
     assert store.record_job_attempt(
         job_id, 1360, False, job["claim_token"], "SMTP_FAILURE"
@@ -446,3 +456,252 @@ def test_event_recorded_after_reset_is_included_in_new_streak(store):
     # The new event must count because its database ID is after the
     # reset boundary, even though its timestamp equals reset_at.
     assert store.get_events_since_reset(event) == [200]
+
+
+def test_cleanup_retains_current_streak_and_deletes_old_pre_reset_events(store):
+    event = unique_event()
+
+    store.record_event(event, 100)
+    store.record_event(event, 110)
+    store.reset_event_streak(event, 120)
+    store.record_event(event, 130)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=900,
+        batch_size=500,
+    )
+
+    assert result["events_deleted"] >= 2
+    assert store.get_events(event) == [130]
+    assert store.get_events_since_reset(event) == [130]
+
+
+def test_cleanup_preserves_events_without_reset_boundary(store):
+    event = unique_event()
+
+    store.record_event(event, 100)
+    store.record_event(event, 110)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=900,
+        batch_size=500,
+    )
+
+    assert result["events_deleted"] == 0
+    assert store.get_events(event) == [100, 110]
+
+
+def test_cleanup_deletes_old_sent_job_and_attempt_history(store):
+    event = unique_event()
+    job_id = store.create_notification_job(event, "alert", 100, 100)
+
+    claimed = store.claim_notification_jobs(
+        100,
+        limit=10,
+        lease_seconds=120,
+        job_id=job_id,
+    )
+    job = next(item for item in claimed if item["id"] == job_id)
+
+    assert store.record_job_attempt(
+        job_id, 110, True, job["claim_token"]
+    ) is True
+
+    assert len(store.get_notification_attempts(job_id)) == 1
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=500,
+    )
+
+    assert result["notification_jobs_deleted"] >= 1
+    assert result["notification_attempts_deleted"] >= 1
+    assert store.get_notification_attempts(job_id) == []
+    assert store.get_notification_job(job_id) is None
+
+def test_cleanup_preserves_pending_notification_job(store):
+    event = unique_event()
+    job_id = store.create_notification_job(event, "alert", 100, 100)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=500,
+    )
+
+    assert result["notification_jobs_deleted"] == 0
+    assert result["notification_attempts_deleted"] == 0
+
+    job = store.get_notification_job(job_id)
+    assert job is not None
+    assert job["status"] == "pending"
+
+
+def test_cleanup_preserves_recently_sent_notification_job(store):
+    event = unique_event()
+    job_id = store.create_notification_job(event, "alert", 900, 900)
+
+    claimed = store.claim_notification_jobs(
+        900, limit=10, lease_seconds=120
+    )
+    job = next(item for item in claimed if item["id"] == job_id)
+
+    assert store.record_job_attempt(
+        job_id, 950, True, job["claim_token"]
+    ) is True
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=500,
+    )
+
+    assert result["notification_jobs_deleted"] == 0
+    assert result["notification_attempts_deleted"] == 0
+
+    saved = store.get_notification_job(job_id)
+    assert saved is not None
+    assert saved["status"] == "sent"
+
+
+def test_cleanup_deletes_old_terminal_failed_job(store):
+    event = unique_event()
+    job_id = store.create_notification_job(
+        event, "alert", 100, 100, max_attempts=1
+    )
+
+    _record_attempt(store, job_id, 110, success=False)
+
+    job = store.get_notification_job(job_id)
+    assert job is not None
+    assert job["status"] == "failed"
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=500,
+    )
+
+    assert result["notification_jobs_deleted"] == 1
+    assert store.get_notification_job(job_id) is None
+
+
+def test_cleanup_preserves_leased_notification_job(store):
+    event = unique_event()
+    job_id = store.create_notification_job(event, "alert", 100, 100)
+
+    claimed = store.claim_notification_jobs(
+        1360,
+        limit=10,
+        lease_seconds=120,
+        job_id=job_id,
+    )
+    claimed_job = next(job for job in claimed if job["id"] == job_id)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=500,
+    )
+
+    assert result["notification_jobs_deleted"] == 0
+
+    job = store.get_notification_job(job_id)
+    assert job is not None
+    assert job["status"] == "pending"
+    assert job["claim_token"] == claimed_job["claim_token"]
+    assert job["claim_token"] is not None
+
+
+def test_cleanup_respects_notification_job_batch_size(store):
+    # Clear eligible terminal-job residue from earlier runs in this isolated
+    # test database so the batch assertion measures only this test's jobs.
+    store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=10000,
+    )
+
+    job_ids = []
+    for index in range(3):
+        event = unique_event()
+        job_id = store.create_notification_job(event, "alert", 100, 100)
+        _record_attempt(store, job_id, 110, success=True)
+        job_ids.append(job_id)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=500,
+        batch_size=2,
+    )
+
+    assert result["notification_jobs_deleted"] == 2
+
+    remaining = [
+        job_id
+        for job_id in job_ids
+        if store.get_notification_job(job_id) is not None
+    ]
+    assert len(remaining) == 1
+
+
+def test_cleanup_respects_event_batch_size(store):
+    # Clear eligible pre-reset event residue from earlier runs in this
+    # isolated test database so the batch assertion is deterministic.
+    store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=900,
+        batch_size=10000,
+    )
+
+    event = unique_event()
+    for timestamp in (100, 110, 120, 130, 140):
+        store.record_event(event, timestamp)
+
+    store.reset_event_streak(event, 150)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=900,
+        batch_size=2,
+    )
+
+    assert result["events_deleted"] == 2
+    assert len(store.get_events(event)) == 3
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"current_timestamp": float("nan")},
+        {"event_retention_seconds": -1},
+        {"notification_retention_seconds": -1},
+        {"batch_size": 0},
+        {"batch_size": -1},
+    ],
+)
+def test_cleanup_rejects_invalid_parameters(store, kwargs):
+    arguments = {
+        "current_timestamp": 1000,
+        "event_retention_seconds": 100,
+        "notification_retention_seconds": 500,
+        "batch_size": 500,
+    }
+    arguments.update(kwargs)
+
+    with pytest.raises(ValueError):
+        store.cleanup_retention(**arguments)

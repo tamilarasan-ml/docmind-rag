@@ -169,3 +169,80 @@ def test_rejects_invalid_notification_status(store):
 def test_rejects_negative_window(store):
     with pytest.raises(ValueError):
         store.prune_events("pdf_processing_failure", 100, -1)
+
+
+def test_cleanup_retains_current_streak_and_deletes_old_pre_reset_events(store):
+    event = "retention_consecutive_failure"
+
+    store.record_event(event, 100)
+    store.record_event(event, 110)
+    store.reset_event_streak(event, 120)
+    store.record_event(event, 130)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=900,
+        batch_size=500,
+    )
+
+    assert result["events_deleted"] == 2
+    assert store.get_events(event) == [130]
+    assert store.get_events_since_reset(event) == [130]
+
+
+def test_cleanup_does_not_delete_events_without_reset_boundary(store):
+    event = "retention_without_reset"
+
+    store.record_event(event, 100)
+    store.record_event(event, 110)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=900,
+        batch_size=500,
+    )
+
+    assert result["events_deleted"] == 0
+    assert store.get_events(event) == [100, 110]
+
+def test_cleanup_respects_event_batch_size(store):
+    event = "retention_batch_limit"
+
+    for timestamp in (100, 110, 120, 130, 140):
+        store.record_event(event, timestamp)
+
+    store.reset_event_streak(event, 150)
+
+    result = store.cleanup_retention(
+        current_timestamp=1000,
+        event_retention_seconds=100,
+        notification_retention_seconds=900,
+        batch_size=2,
+    )
+
+    assert result["events_deleted"] == 2
+    assert len(store.get_events(event)) == 3
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"current_timestamp": float("nan")},
+        {"event_retention_seconds": -1},
+        {"notification_retention_seconds": -1},
+        {"batch_size": 0},
+        {"batch_size": -1},
+    ],
+)
+def test_cleanup_rejects_invalid_parameters(store, kwargs):
+    arguments = {
+        "current_timestamp": 1000,
+        "event_retention_seconds": 100,
+        "notification_retention_seconds": 500,
+        "batch_size": 500,
+    }
+    arguments.update(kwargs)
+
+    with pytest.raises(ValueError):
+        store.cleanup_retention(**arguments)

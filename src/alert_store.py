@@ -319,6 +319,139 @@ class AlertStore:
             )
             self.connection.commit()
 
+    def cleanup_retention(
+        self,
+        current_timestamp,
+        event_retention_seconds,
+        notification_retention_seconds,
+        batch_size=500,
+    ):
+        """Delete safely expired event history and terminal notification jobs."""
+        self._validate_timestamp(current_timestamp, "current_timestamp")
+
+        for value, name in (
+            (event_retention_seconds, "event_retention_seconds"),
+            (notification_retention_seconds, "notification_retention_seconds"),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a non-negative number")
+
+        if (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size <= 0
+        ):
+            raise ValueError("batch_size must be a positive integer")
+
+        event_cutoff = current_timestamp - event_retention_seconds
+        notification_cutoff = (
+            current_timestamp - notification_retention_seconds
+        )
+
+        with self._lock:
+            try:
+                self.connection.execute("BEGIN IMMEDIATE")
+
+                # Only prune events that are safely before the current
+                # reset boundary. Never remove events in the active streak.
+                event_rows = self.connection.execute(
+                    """
+                    SELECT event.id
+                    FROM alert_events AS event
+                    INNER JOIN alert_event_resets AS reset
+                        ON reset.event_type = event.event_type
+                    WHERE event.id <= reset.last_event_id
+                      AND event.timestamp < ?
+                    ORDER BY event.id ASC
+                    LIMIT ?
+                    """,
+                    (event_cutoff, batch_size),
+                ).fetchall()
+
+                event_ids = [row["id"] for row in event_rows]
+
+                events_deleted = 0
+
+                if event_ids:
+                    placeholders = ",".join("?" for _ in event_ids)
+                    cursor = self.connection.execute(
+                        f"""
+                        DELETE FROM alert_events
+                        WHERE id IN ({placeholders})
+                        """,
+                        event_ids,
+                    )
+                    events_deleted = cursor.rowcount
+
+                # Select only old terminal jobs with no active claim/lease.
+                job_rows = self.connection.execute(
+                    """
+                    SELECT id
+                    FROM notification_jobs
+                    WHERE (
+                        (status = 'sent' AND sent_at < ?)
+                        OR (
+                            status = 'failed'
+                            AND attempts >= max_attempts
+                            AND last_attempt_at < ?
+                        )
+                    )
+                      AND claim_token IS NULL
+                      AND lease_until IS NULL
+                    ORDER BY id ASC
+                    LIMIT ?
+                    """,
+                    (
+                        notification_cutoff,
+                        notification_cutoff,
+                        batch_size,
+                    ),
+                ).fetchall()
+
+                job_ids = [row["id"] for row in job_rows]
+
+                attempts_deleted = 0
+                jobs_deleted = 0
+
+                if job_ids:
+                    placeholders = ",".join("?" for _ in job_ids)
+
+                    # Delete child attempt records before parent jobs.
+                    cursor = self.connection.execute(
+                        f"""
+                        DELETE FROM notification_attempts
+                        WHERE job_id IN ({placeholders})
+                        """,
+                        job_ids,
+                    )
+                    attempts_deleted = cursor.rowcount
+
+                    cursor = self.connection.execute(
+                        f"""
+                        DELETE FROM notification_jobs
+                        WHERE id IN ({placeholders})
+                        """,
+                        job_ids,
+                    )
+                    jobs_deleted = cursor.rowcount
+
+                self.connection.commit()
+
+                return {
+                    "events_deleted": events_deleted,
+                    "notification_jobs_deleted": jobs_deleted,
+                    "notification_attempts_deleted": attempts_deleted,
+                }
+
+            except Exception:
+                self.connection.rollback()
+                raise
+
     # ---------------------------------------------------------
     # Alert state
     # ---------------------------------------------------------
