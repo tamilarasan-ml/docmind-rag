@@ -34,6 +34,8 @@ EXPECTED_HOST = (
 )
 EXPECTED_ROLE = "docmind_pr08_test"
 
+CURRENT_STAGE = "startup"
+
 
 def stop(message):
     raise RuntimeError(message)
@@ -105,14 +107,22 @@ def verify_database_identity(store):
 
 
 def main():
+    global CURRENT_STAGE
+
+    CURRENT_STAGE = "configuration validation"
     database_url = verify_configuration()
+    print("Test database configuration: VERIFIED")
 
     # Configure the worker only after test database validation.
     os.environ["DOCMIND_ALERT_DATABASE_URL"] = database_url
     os.environ["DOCMIND_ALERT_WORKER_BATCH_SIZE"] = "1"
 
+    CURRENT_STAGE = "worker module loading"
+
     from postgres_alert_store import PostgresAlertStore
     from notification_worker import run_worker
+
+    CURRENT_STAGE = "database connection"
 
     setup_store = PostgresAlertStore(
         database_url,
@@ -125,7 +135,10 @@ def main():
     job_id = None
 
     try:
+        CURRENT_STAGE = "database identity verification"
         verify_database_identity(setup_store)
+
+        CURRENT_STAGE = "test notification job creation"
 
         created_at = time.time()
 
@@ -140,13 +153,14 @@ def main():
             stop("The test notification job could not be created.")
 
         print("Test notification job: CREATED")
-        print(f"Test job ID: {job_id}")
 
     finally:
         setup_store.close()
 
     # Mock notifier guarantees that this test sends no real email.
     mock_notifier = MagicMock()
+
+    CURRENT_STAGE = "notification worker execution"
 
     recorded_job_attempts = run_worker(
         database_url=database_url,
@@ -161,10 +175,14 @@ def main():
             f"Recorded count: {recorded_job_attempts}"
         )
 
+    CURRENT_STAGE = "notification delivery verification"
+
     mock_notifier.send_alert.assert_called_once()
     mock_notifier.send_recovery.assert_not_called()
 
     # Reconnect and verify persisted results.
+    CURRENT_STAGE = "verification database connection"
+
     verify_store = PostgresAlertStore(
         database_url,
         min_size=1,
@@ -174,7 +192,10 @@ def main():
     )
 
     try:
+        CURRENT_STAGE = "persisted database identity verification"
         verify_database_identity(verify_store)
+
+        CURRENT_STAGE = "persisted notification job verification"
 
         job = verify_store.get_notification_job(job_id)
         attempts = verify_store.get_notification_attempts(job_id)
@@ -205,7 +226,6 @@ def main():
 
         print()
         print("WORKER INTEGRATION TEST: PASSED")
-        print(f"Test job ID: {job_id}")
         print("Job status: sent")
         print("Recorded attempts: 1")
         print("Claim token cleared: YES")
@@ -225,8 +245,7 @@ if __name__ == "__main__":
     except Exception as exc:
         print()
         print("WORKER INTEGRATION TEST: FAILED")
+        print(f"Failure stage: {CURRENT_STAGE}")
         print(f"Failure type: {type(exc).__name__}")
-        print("Diagnostic traceback: hidden.")
         print("Exception details hidden for security.")
-        print("Production database access was not intentionally configured.")
         sys.exit(1)
