@@ -41,46 +41,59 @@ def stop(message):
     raise RuntimeError(message)
 
 
+
 def verify_configuration():
     """Load and validate only the approved Neon test configuration."""
+    global CURRENT_STAGE
 
     # Local execution uses the dedicated test file.
     # GitHub Actions supplies the same variables through its environment.
+    CURRENT_STAGE = "loading test configuration"
     if ENV_FILE.is_file():
         load_dotenv(dotenv_path=ENV_FILE, override=True)
 
+    CURRENT_STAGE = "checking confirmation marker"
     confirmation = os.getenv("DOCMIND_TEST_DATABASE_CONFIRM")
-    database_name = os.getenv("DOCMIND_TEST_DATABASE_NAME")
-    configured_host = os.getenv("DOCMIND_TEST_DATABASE_HOST")
-    database_url = os.getenv("DOCMIND_TEST_DATABASE_URL")
-
     if confirmation != EXPECTED_CONFIRMATION:
         stop("Test-database confirmation marker did not match.")
 
+    CURRENT_STAGE = "checking configured database name"
+    database_name = os.getenv("DOCMIND_TEST_DATABASE_NAME")
     if database_name != EXPECTED_DATABASE:
         stop("Configured test database name did not match.")
 
+    CURRENT_STAGE = "checking configured database hostname"
+    configured_host = os.getenv("DOCMIND_TEST_DATABASE_HOST")
     if configured_host != EXPECTED_HOST:
         stop("Configured test database hostname did not match.")
 
+    CURRENT_STAGE = "checking database connection configuration"
+    database_url = os.getenv("DOCMIND_TEST_DATABASE_URL")
     if not database_url:
         stop("Test database connection configuration is missing.")
 
+    CURRENT_STAGE = "parsing database connection URL"
     parsed = urlparse(database_url)
 
+    CURRENT_STAGE = "checking database URL scheme"
     if parsed.scheme not in ("postgres", "postgresql"):
         stop("The configured URL is not a PostgreSQL URL.")
 
+    CURRENT_STAGE = "checking database URL hostname"
     if parsed.hostname != EXPECTED_HOST:
         stop("The URL hostname is not the approved Neon test host.")
 
+    CURRENT_STAGE = "checking database URL database name"
     if parsed.path.lstrip("/") != EXPECTED_DATABASE:
         stop("The URL database name is not the approved test database.")
 
+    CURRENT_STAGE = "checking database URL role"
     if parsed.username != EXPECTED_ROLE:
         stop("The URL role is not the approved restricted test role.")
 
+    CURRENT_STAGE = "configuration validation complete"
     return database_url
+
 
 
 def verify_database_identity(store):
