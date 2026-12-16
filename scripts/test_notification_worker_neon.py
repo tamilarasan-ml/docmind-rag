@@ -9,7 +9,7 @@ Supports:
 - Verification of persisted notification job and attempt records.
 
 Run locally from the project root:
-    python .\scripts\test_notification_worker_neon.py
+    python .\\scripts\\test_notification_worker_neon.py
 """
 
 import os
@@ -41,14 +41,14 @@ def stop(message):
     raise RuntimeError(message)
 
 
-
 def verify_configuration():
     """Load and validate only the approved Neon test configuration."""
     global CURRENT_STAGE
 
+    CURRENT_STAGE = "loading test configuration"
+
     # Local execution uses the dedicated test file.
     # GitHub Actions supplies the same variables through its environment.
-    CURRENT_STAGE = "loading test configuration"
     if ENV_FILE.is_file():
         load_dotenv(dotenv_path=ENV_FILE, override=True)
 
@@ -95,10 +95,8 @@ def verify_configuration():
     return database_url
 
 
-
 def verify_database_identity(store):
     """Verify the actual connected database and restricted role."""
-
     with store.pool.connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
@@ -166,6 +164,7 @@ def main():
             stop("The test notification job could not be created.")
 
         print("Test notification job: CREATED")
+        print(f"Test job ID: {job_id}")
 
     finally:
         setup_store.close()
@@ -237,8 +236,12 @@ def main():
         if attempts[0]["outcome"] != "sent":
             stop("The persisted notification outcome was not 'sent'.")
 
+        if attempts[0]["error_code"] is not None:
+            stop("The persisted notification attempt contains an error code.")
+
         print()
         print("WORKER INTEGRATION TEST: PASSED")
+        print(f"Test job ID: {job_id}")
         print("Job status: sent")
         print("Recorded attempts: 1")
         print("Claim token cleared: YES")
