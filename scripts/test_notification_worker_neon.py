@@ -9,7 +9,7 @@ Supports:
 - Verification of persisted notification job and attempt records.
 
 Run locally from the project root:
-    python .\scripts\test_notification_worker_neon.py
+    python .\\scripts\\test_notification_worker_neon.py
 """
 
 import os
@@ -18,7 +18,6 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 from unittest.mock import MagicMock
-import traceback
 
 from dotenv import load_dotenv
 
@@ -35,6 +34,8 @@ EXPECTED_HOST = (
 )
 EXPECTED_ROLE = "docmind_pr08_test"
 
+CURRENT_STAGE = "startup"
+
 
 def stop(message):
     raise RuntimeError(message)
@@ -42,49 +43,60 @@ def stop(message):
 
 def verify_configuration():
     """Load and validate only the approved Neon test configuration."""
+    global CURRENT_STAGE
+
+    CURRENT_STAGE = "loading test configuration"
 
     # Local execution uses the dedicated test file.
     # GitHub Actions supplies the same variables through its environment.
     if ENV_FILE.is_file():
         load_dotenv(dotenv_path=ENV_FILE, override=True)
 
+    CURRENT_STAGE = "checking confirmation marker"
     confirmation = os.getenv("DOCMIND_TEST_DATABASE_CONFIRM")
-    database_name = os.getenv("DOCMIND_TEST_DATABASE_NAME")
-    configured_host = os.getenv("DOCMIND_TEST_DATABASE_HOST")
-    database_url = os.getenv("DOCMIND_TEST_DATABASE_URL")
-
     if confirmation != EXPECTED_CONFIRMATION:
         stop("Test-database confirmation marker did not match.")
 
+    CURRENT_STAGE = "checking configured database name"
+    database_name = os.getenv("DOCMIND_TEST_DATABASE_NAME")
     if database_name != EXPECTED_DATABASE:
         stop("Configured test database name did not match.")
 
+    CURRENT_STAGE = "checking configured database hostname"
+    configured_host = os.getenv("DOCMIND_TEST_DATABASE_HOST")
     if configured_host != EXPECTED_HOST:
         stop("Configured test database hostname did not match.")
 
+    CURRENT_STAGE = "checking database connection configuration"
+    database_url = os.getenv("DOCMIND_TEST_DATABASE_URL")
     if not database_url:
         stop("Test database connection configuration is missing.")
 
+    CURRENT_STAGE = "parsing database connection URL"
     parsed = urlparse(database_url)
 
+    CURRENT_STAGE = "checking database URL scheme"
     if parsed.scheme not in ("postgres", "postgresql"):
         stop("The configured URL is not a PostgreSQL URL.")
 
+    CURRENT_STAGE = "checking database URL hostname"
     if parsed.hostname != EXPECTED_HOST:
         stop("The URL hostname is not the approved Neon test host.")
 
+    CURRENT_STAGE = "checking database URL database name"
     if parsed.path.lstrip("/") != EXPECTED_DATABASE:
         stop("The URL database name is not the approved test database.")
 
+    CURRENT_STAGE = "checking database URL role"
     if parsed.username != EXPECTED_ROLE:
         stop("The URL role is not the approved restricted test role.")
 
+    CURRENT_STAGE = "configuration validation complete"
     return database_url
 
 
 def verify_database_identity(store):
     """Verify the actual connected database and restricted role."""
-
     with store.pool.connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
@@ -106,14 +118,22 @@ def verify_database_identity(store):
 
 
 def main():
+    global CURRENT_STAGE
+
+    CURRENT_STAGE = "configuration validation"
     database_url = verify_configuration()
+    print("Test database configuration: VERIFIED")
 
     # Configure the worker only after test database validation.
     os.environ["DOCMIND_ALERT_DATABASE_URL"] = database_url
     os.environ["DOCMIND_ALERT_WORKER_BATCH_SIZE"] = "1"
 
+    CURRENT_STAGE = "worker module loading"
+
     from postgres_alert_store import PostgresAlertStore
     from notification_worker import run_worker
+
+    CURRENT_STAGE = "database connection"
 
     setup_store = PostgresAlertStore(
         database_url,
@@ -126,7 +146,10 @@ def main():
     job_id = None
 
     try:
+        CURRENT_STAGE = "database identity verification"
         verify_database_identity(setup_store)
+
+        CURRENT_STAGE = "test notification job creation"
 
         created_at = time.time()
 
@@ -149,6 +172,8 @@ def main():
     # Mock notifier guarantees that this test sends no real email.
     mock_notifier = MagicMock()
 
+    CURRENT_STAGE = "notification worker execution"
+
     recorded_job_attempts = run_worker(
         database_url=database_url,
         notifier=mock_notifier,
@@ -162,10 +187,14 @@ def main():
             f"Recorded count: {recorded_job_attempts}"
         )
 
+    CURRENT_STAGE = "notification delivery verification"
+
     mock_notifier.send_alert.assert_called_once()
     mock_notifier.send_recovery.assert_not_called()
 
     # Reconnect and verify persisted results.
+    CURRENT_STAGE = "verification database connection"
+
     verify_store = PostgresAlertStore(
         database_url,
         min_size=1,
@@ -175,7 +204,10 @@ def main():
     )
 
     try:
+        CURRENT_STAGE = "persisted database identity verification"
         verify_database_identity(verify_store)
+
+        CURRENT_STAGE = "persisted notification job verification"
 
         job = verify_store.get_notification_job(job_id)
         attempts = verify_store.get_notification_attempts(job_id)
@@ -204,6 +236,9 @@ def main():
         if attempts[0]["outcome"] != "sent":
             stop("The persisted notification outcome was not 'sent'.")
 
+        if attempts[0]["error_code"] is not None:
+            stop("The persisted notification attempt contains an error code.")
+
         print()
         print("WORKER INTEGRATION TEST: PASSED")
         print(f"Test job ID: {job_id}")
@@ -226,8 +261,7 @@ if __name__ == "__main__":
     except Exception as exc:
         print()
         print("WORKER INTEGRATION TEST: FAILED")
+        print(f"Failure stage: {CURRENT_STAGE}")
         print(f"Failure type: {type(exc).__name__}")
-        traceback.print_tb(exc.__traceback__)
         print("Exception details hidden for security.")
-        print("Production database access was not intentionally configured.")
         sys.exit(1)
