@@ -106,6 +106,8 @@ def main():
     from notification_worker import run_worker
     from alert_notifier import SMTPAlertNotifier
 
+    # Validate the real SMTP configuration before creating a database job.
+    notifier = SMTPAlertNotifier()
     setup_store = PostgresAlertStore(
         database_url,
         min_size=1,
@@ -133,9 +135,6 @@ def main():
 
     finally:
         setup_store.close()
-
-    # Instantiate the real notifier. No mock is used in this test.
-    notifier = SMTPAlertNotifier()
 
     print("Starting actual notification worker for the test job...")
 
