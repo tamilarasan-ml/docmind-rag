@@ -1,0 +1,51 @@
+name: DOCMIND Real SMTP Worker Integration Test
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_send:
+        description: "Confirm one real DOCMIND worker test email"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docmind-real-smtp-worker-test
+  cancel-in-progress: false
+
+jobs:
+  real-smtp-worker-test:
+    if: ${{ inputs.confirm_send == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      DOCMIND_TEST_DATABASE_URL: ${{ secrets.DOCMIND_TEST_DATABASE_URL }}
+      DOCMIND_TEST_DATABASE_NAME: ${{ secrets.DOCMIND_TEST_DATABASE_NAME }}
+      DOCMIND_TEST_DATABASE_HOST: ${{ secrets.DOCMIND_TEST_DATABASE_HOST }}
+      DOCMIND_TEST_DATABASE_CONFIRM: ${{ secrets.DOCMIND_TEST_DATABASE_CONFIRM }}
+
+      DOCMIND_ALERT_EMAIL: ${{ secrets.DOCMIND_ALERT_EMAIL }}
+      DOCMIND_ALERT_EMAIL_PASSWORD: ${{ secrets.DOCMIND_ALERT_EMAIL_PASSWORD }}
+      DOCMIND_ALERT_RECIPIENT: ${{ secrets.DOCMIND_ALERT_RECIPIENT }}
+      DOCMIND_SMTP_HOST: ${{ secrets.DOCMIND_SMTP_HOST }}
+      DOCMIND_SMTP_PORT: ${{ secrets.DOCMIND_SMTP_PORT }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install worker dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "psycopg[binary,pool]==3.2.9" python-dotenv
+
+      - name: Run real SMTP worker integration test
+        run: python scripts/test_notification_worker_real_smtp.py
