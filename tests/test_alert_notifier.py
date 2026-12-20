@@ -30,6 +30,7 @@ def test_send_alert_success(mock_smtp, notifier):
         "smtp.gmail.com", 587, timeout=15
     )
     smtp_client.starttls.assert_called_once()
+    assert "context" in smtp_client.starttls.call_args.kwargs
     smtp_client.login.assert_called_once_with(
         "sender@example.com", "test-password"
     )
@@ -115,3 +116,33 @@ def test_invalid_timeout_is_rejected():
             smtp_port=587,
             timeout=0,
         )
+
+@patch("alert_notifier.smtplib.SMTP_SSL")
+def test_send_alert_success_with_implicit_tls(mock_smtp_ssl):
+    smtp_client = MagicMock()
+    smtp_client.__enter__.return_value = smtp_client
+    mock_smtp_ssl.return_value = smtp_client
+
+    notifier = SMTPAlertNotifier(
+        sender="sender@example.com",
+        password="test-password",
+        recipient="recipient@example.com",
+        smtp_host="smtp.gmail.com",
+        smtp_port=465,
+    )
+
+    notifier.send_alert("pdf_processing_failure", "SEV-2")
+
+    mock_smtp_ssl.assert_called_once()
+    assert mock_smtp_ssl.call_args.args == (
+        "smtp.gmail.com",
+        465,
+    )
+    assert "context" in mock_smtp_ssl.call_args.kwargs
+
+    smtp_client.login.assert_called_once_with(
+        "sender@example.com",
+        "test-password",
+    )
+    smtp_client.send_message.assert_called_once()
+    smtp_client.starttls.assert_not_called()

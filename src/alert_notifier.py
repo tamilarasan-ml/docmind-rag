@@ -2,6 +2,7 @@
 import os
 import smtplib
 import logging
+import ssl
 from email.message import EmailMessage
 
 
@@ -92,16 +93,30 @@ class SMTPAlertNotifier:
         )
 
         try:
-            with smtplib.SMTP(
-                self.smtp_host,
-                self.smtp_port,
-                timeout=self.timeout,
-            ) as smtp:
-                smtp.ehlo()
-                smtp.starttls()
-                smtp.ehlo()
-                smtp.login(self.sender, self.password)
-                smtp.send_message(message)
+            if self.smtp_port == 465:
+                with smtplib.SMTP_SSL(
+                    self.smtp_host,
+                    self.smtp_port,
+                    timeout=self.timeout,
+                    context=ssl.create_default_context(),
+                ) as smtp:
+                    smtp.ehlo()
+                    smtp.login(self.sender, self.password)
+                    smtp.send_message(message)
+
+            else:
+                with smtplib.SMTP(
+                    self.smtp_host,
+                    self.smtp_port,
+                    timeout=self.timeout,
+                ) as smtp:
+                    smtp.ehlo()
+                    smtp.starttls(
+                        context=ssl.create_default_context()
+                    )
+                    smtp.ehlo()
+                    smtp.login(self.sender, self.password)
+                    smtp.send_message(message)
 
         except (smtplib.SMTPException, OSError, TimeoutError):
             logger.exception(
