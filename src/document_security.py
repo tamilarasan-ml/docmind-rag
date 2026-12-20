@@ -221,7 +221,7 @@ def prepare_safe_evidence(
         safe_text = "\n\n".join(sanitized_paragraphs)
 
         safe_chunks.append({
-            "page": page,
+            **chunk,
             "text": safe_text,
         })
 

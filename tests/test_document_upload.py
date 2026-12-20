@@ -102,6 +102,20 @@ class DocumentUploadTests(unittest.TestCase):
             "The uploaded file is not a valid readable PDF."
         )
 
+    def test_rejects_pdf_without_signature(self):
+        uploaded_file = io.BytesIO(
+            b"This is not a PDF, but has a PDF extension."
+        )
+        uploaded_file.name = "fake.pdf"
+
+        valid, message = validate_pdf_upload(uploaded_file)
+
+        self.assertFalse(valid)
+        self.assertEqual(
+            message,
+            "The uploaded file is not a valid readable PDF."
+        )
+
     def test_accepts_pdf_at_maximum_page_limit(self):
         from document_upload import MAX_PDF_PAGES
 
@@ -144,7 +158,7 @@ class DocumentUploadTests(unittest.TestCase):
     def test_rejects_zero_page_pdf(self):
         from unittest.mock import patch, MagicMock
 
-        uploaded_file = io.BytesIO(b"mock-pdf-content")
+        uploaded_file = io.BytesIO(b"%PDF-1.7\nmock-pdf-content")
         uploaded_file.name = "zero_page.pdf"
 
         mock_document = MagicMock()

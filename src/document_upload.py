@@ -31,6 +31,10 @@ def validate_pdf_upload(uploaded_file):
     if len(file_bytes) > MAX_UPLOAD_SIZE_BYTES:
         return False, "The PDF exceeds the 10 MB upload limit."
 
+    # Verify that the uploaded file contains a PDF signature.
+    if b"%PDF-" not in file_bytes[:1024]:
+        return False, "The uploaded file is not a valid readable PDF."
+
     try:
         with fitz.open(stream=file_bytes, filetype="pdf") as document:
 

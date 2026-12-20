@@ -1,5 +1,6 @@
 
 import streamlit as st
+import authentication
 import os
 import subprocess
 import hashlib
@@ -8,6 +9,7 @@ import logging
 from document_upload import validate_pdf_upload
 from document_processor import process_uploaded_pdf
 from document_embeddings import embed_document_chunks
+from document_security import prepare_safe_evidence
 from document_chat import answer_uploaded_document
 from session_expiry import (
     mark_document_activity,
@@ -65,6 +67,43 @@ st.set_page_config(
     page_icon="📄",
 )
 
+# ---------------------------------------------------------
+# Authentication gate
+# ---------------------------------------------------------
+
+authenticated_user = authentication.get_authenticated_user()
+
+if authenticated_user is None:
+    authentication.render_login_page()
+    st.stop()
+
+# Bind this Streamlit session to one authenticated identity.
+current_user_id = authenticated_user["user_id"]
+previous_user_id = st.session_state.get("authenticated_user_id")
+
+if previous_user_id is not None and previous_user_id != current_user_id:
+    authentication.clear_user_session_state(st.session_state)
+
+if previous_user_id != current_user_id:
+    st.session_state["authenticated_user_id"] = current_user_id
+
+with st.sidebar:
+    st.caption(
+        "Signed in as: "
+        + (
+            authenticated_user.get("email")
+            or authenticated_user["provider"]
+        )
+    )
+
+if st.button("Sign out", key="logout_button"):
+    authentication.clear_user_session_state(st.session_state)
+    st.session_state.pop("authenticated_user_id", None)
+
+    st.logout()
+    st.stop()
+
+
 st.title("📄 DocMind — Ask Your Document")
 
 st.caption(
@@ -121,6 +160,9 @@ if "uploaded_document_name" not in st.session_state:
 if "embedded_document_chunks" not in st.session_state:
     st.session_state.embedded_document_chunks = None
 
+if "uploaded_document_owner_id" not in st.session_state:
+    st.session_state.uploaded_document_owner_id = None
+
 
 # ---------------------------------------------------------
 # Application mode selection
@@ -140,6 +182,7 @@ mode = st.radio(
     "Choose your document source",
     available_modes,
     horizontal=True,
+    key="document_source_mode",
 )
 
 # Check uploaded-document expiry on every application rerun,
@@ -149,6 +192,54 @@ if expire_document_session(st.session_state):
         "Your uploaded-document session expired after "
         "30 minutes of inactivity. Please upload the PDF again."
     )
+
+# ---------------------------------------------------------
+# Private document ownership validation
+# ---------------------------------------------------------
+
+has_private_document_state = any(
+    (
+        st.session_state.get("embedded_document_chunks"),
+        st.session_state.get("uploaded_document_hash"),
+        st.session_state.get("uploaded_document_name"),
+        st.session_state.get("document_messages"),
+    )
+)
+
+if has_private_document_state:
+    document_owner_id = st.session_state.get(
+        "uploaded_document_owner_id"
+    )
+
+    if document_owner_id != current_user_id:
+
+        logger.warning(
+            "UPLOADED_DOCUMENT_OWNERSHIP_MISMATCH"
+        )
+
+        uploader_key = st.session_state.get(
+            "uploader_key", 0
+        )
+
+        st.session_state.pop(
+            f"document_uploader_{uploader_key}",
+            None,
+        )
+
+        st.session_state.embedded_document_chunks = None
+        st.session_state.uploaded_document_owner_id = None
+        st.session_state.uploaded_document_hash = None
+        st.session_state.uploaded_document_name = None
+        st.session_state.document_messages = []
+        st.session_state.document_last_activity_at = None
+        st.session_state.uploader_key = uploader_key + 1
+
+        st.error(
+            "Access to this uploaded document was denied. "
+            "Please upload your document again."
+        )
+
+        st.rerun()
 
 
 # =========================================================
@@ -288,6 +379,7 @@ elif mode == "Upload a PDF":
             # when the user selects an invalid replacement.
 
             st.session_state.embedded_document_chunks = None
+            st.session_state.uploaded_document_owner_id = None
             st.session_state.uploaded_document_hash = None
             st.session_state.uploaded_document_name = None
             st.session_state.document_messages = []
@@ -315,6 +407,7 @@ elif mode == "Upload a PDF":
                 # Clear the previous document's session data.
 
                 st.session_state.embedded_document_chunks = None
+                st.session_state.uploaded_document_owner_id = None
                 st.session_state.document_messages = []
 
                 st.session_state.uploaded_document_hash = None
@@ -332,17 +425,55 @@ elif mode == "Upload a PDF":
                             pdf_bytes
                         )
 
-                        # Generate document embeddings.
+                        # Sanitize document text before sending it for embeddings.
 
-                        embedded_chunks = embed_document_chunks(
-                            chunks
+                        security_result = prepare_safe_evidence(chunks)
+                        safe_chunks = security_result["chunks"]
+
+                        # Generate embeddings using sanitized text only.
+
+                        embedded_safe_chunks = embed_document_chunks(
+                            safe_chunks
                         )
+
+                        # Validate embedding count and chunk alignment.
+
+                        if len(embedded_safe_chunks) != len(chunks):
+                            raise ValueError(
+                                "Document embedding count does not match the original chunk count."
+                            )
+
+                        # Preserve original document text and metadata.
+                        # Attach embeddings generated from sanitized text.
+
+                        embedded_chunks = []
+
+                        for original_chunk, safe_chunk in zip(chunks, embedded_safe_chunks):
+
+                            if (
+                                original_chunk.get("id") != safe_chunk.get("id")
+                                or original_chunk.get("page") != safe_chunk.get("page")
+                            ):
+                                raise ValueError(
+                                    "Document embedding order does not match the original chunks."
+                                )
+
+                            if "embedding" not in safe_chunk:
+                                raise ValueError(
+                                    "A document chunk is missing its generated embedding."
+                             )
+
+                            embedded_chunks.append({
+                                **original_chunk,
+                                "embedding": safe_chunk["embedding"],
+                            })
 
                     # Store the processed document in session state.
 
                     st.session_state.embedded_document_chunks = (
                         embedded_chunks
                     )
+                    st.session_state.uploaded_document_owner_id = current_user_id
 
                     st.session_state.uploaded_document_hash = (
                         current_document_hash
@@ -369,6 +500,7 @@ elif mode == "Upload a PDF":
                     # stale document data in session state.
 
                     st.session_state.embedded_document_chunks = None
+                    st.session_state.uploaded_document_owner_id = None
                     st.session_state.uploaded_document_hash = None
                     st.session_state.uploaded_document_name = None
                     st.session_state.document_messages = []
@@ -379,7 +511,7 @@ elif mode == "Upload a PDF":
                         "Please try another document."
                     )
 
-            # -------------------------------------------------
+    # -------------------------------------------------
     # Step 3: Display document information
     # -------------------------------------------------
 
@@ -402,6 +534,7 @@ elif mode == "Upload a PDF":
         ):
 
             st.session_state.embedded_document_chunks = None
+            st.session_state.uploaded_document_owner_id = None
             st.session_state.uploaded_document_hash = None
             st.session_state.uploaded_document_name = None
             st.session_state.document_messages = []

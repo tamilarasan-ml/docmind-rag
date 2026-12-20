@@ -135,17 +135,37 @@ def answer_with_chunks(
         ],
     )
 
-    answer = response.choices[0].message.content or ""
+    # Validate the model response before processing or validating its answer.
+    choices = getattr(response, "choices", None)
+
+    if not choices:
+        raise ValueError("No answer was returned by the model.")
+
+    choice = choices[0]
+    finish_reason = getattr(choice, "finish_reason", None)
+
+    if finish_reason == "length":
+        raise ValueError("The model response was truncated.")
+
+    message = getattr(choice, "message", None)
+    answer = getattr(message, "content", None)
+
+    if not isinstance(answer, str) or not answer.strip():
+        raise ValueError("The model returned an empty answer.")
 
     # Apply an optional workflow-specific correction before validation.
     if answer_transform is not None:
         answer = answer_transform(answer)
 
+    # Validate the transformed answer as well.
+    if not isinstance(answer, str) or not answer.strip():
+        raise ValueError("The model returned an empty answer.")
+
     diagnostic_log(
         "answer_generated",
         answer_hash=fingerprint(answer),
         answer_length=len(answer),
-        finish_reason=response.choices[0].finish_reason,
+        finish_reason=finish_reason,
         model=response.model,
         usage=(
             response.usage.model_dump()
