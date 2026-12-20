@@ -117,6 +117,7 @@ class TestNotificationWorker(unittest.TestCase):
         self.assertIsInstance(call_kwargs["timestamp"], float)
 
         store.close.assert_called_once()
+        store.cleanup_retention.assert_not_called()
 
     @patch.dict(
         "os.environ",
@@ -310,6 +311,111 @@ class TestNotificationWorker(unittest.TestCase):
             alert = worker_store.snapshot["alert"]
             self.assertEqual(alert["notification_status"], "sent")
             self.assertEqual(alert["notification_attempts"], 1)
+
+
+    @patch.dict("os.environ", {}, clear=True)
+    def test_retention_config_defaults_to_disabled(self):
+        config = notification_worker.get_retention_config()
+
+        self.assertFalse(config["enabled"])
+        self.assertEqual(config["event_retention_days"], 90)
+        self.assertEqual(config["notification_retention_days"], 30)
+        self.assertEqual(config["batch_size"], 100)
+
+    @patch.dict(
+        "os.environ",
+        {"DOCMIND_ALERT_RETENTION_ENABLED": "invalid"},
+        clear=True,
+    )
+    def test_invalid_retention_enabled_value_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "must be true or false"):
+            notification_worker.get_retention_config()
+
+    @patch.dict(
+        "os.environ",
+        {
+            "DOCMIND_ALERT_RETENTION_ENABLED": "true",
+            "DOCMIND_ALERT_EVENT_RETENTION_DAYS": "0",
+        },
+        clear=True,
+    )
+    def test_zero_event_retention_days_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            notification_worker.get_retention_config()
+
+    @patch.dict(
+        "os.environ",
+        {"DOCMIND_ALERT_RETENTION_ENABLED": "true"},
+        clear=True,
+    )
+    @patch("notification_worker.time.time", return_value=1800000000.0)
+    @patch("notification_worker.AlertManager")
+    def test_enabled_retention_cleanup_uses_configured_values(
+        self,
+        manager_class,
+        mocked_time,
+    ):
+        store = self.make_store()
+        manager_class.return_value.process_pending_notifications.return_value = 3
+
+        store.cleanup_retention.return_value = {
+            "events_deleted": 2,
+            "notification_jobs_deleted": 4,
+            "notification_attempts_deleted": 6,
+        }
+
+        result = notification_worker.run_worker(
+            database_url=self.database_url,
+            notifier=MagicMock(),
+            store_factory=MagicMock(return_value=store),
+        )
+
+        self.assertEqual(result, 3)
+
+        store.cleanup_retention.assert_called_once_with(
+            current_timestamp=1800000000.0,
+            event_retention_seconds=90 * 86400,
+            notification_retention_seconds=30 * 86400,
+            batch_size=100,
+        )
+
+        store.close.assert_called_once()
+
+    @patch.dict(
+        "os.environ",
+        {"DOCMIND_ALERT_RETENTION_ENABLED": "true"},
+        clear=True,
+    )
+    @patch("notification_worker.AlertManager")
+    def test_retention_cleanup_failure_does_not_interrupt_delivery(
+        self,
+        manager_class,
+    ):
+        store = self.make_store()
+        manager_class.return_value.process_pending_notifications.return_value = 3
+
+        store.cleanup_retention.side_effect = RuntimeError(
+            "Simulated cleanup failure"
+        )
+
+        with self.assertLogs(
+            "docmind.notification_worker",
+            level=logging.ERROR,
+        ) as captured:
+            result = notification_worker.run_worker(
+                database_url=self.database_url,
+                notifier=MagicMock(),
+                store_factory=MagicMock(return_value=store),
+            )
+
+        self.assertEqual(result, 3)
+        store.cleanup_retention.assert_called_once()
+        store.close.assert_called_once()
+
+        self.assertIn(
+            "Retention cleanup failed",
+            "\n".join(captured.output),
+        )
 
 
 if __name__ == "__main__":
