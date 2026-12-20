@@ -46,6 +46,7 @@ def expire_document_session(
 
     def clear_uploaded_document_session() -> None:
         session_state["embedded_document_chunks"] = None
+        session_state["uploaded_document_owner_id"] = None
         session_state["uploaded_document_hash"] = None
         session_state["uploaded_document_name"] = None
         session_state["document_messages"] = []
@@ -65,6 +66,8 @@ def expire_document_session(
                 "embedded_document_chunks",
                 "uploaded_document_hash",
                 "uploaded_document_name",
+                 "uploaded_document_owner_id",
+                "document_messages",
             )
         )
 
