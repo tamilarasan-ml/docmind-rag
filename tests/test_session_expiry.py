@@ -23,6 +23,7 @@ class TestSessionExpiry(unittest.TestCase):
                 {"role": "assistant", "content": "KB history"}
             ],
             "uploader_key": 0,
+            "uploaded_document_owner_id": "test-user-001",
         }
 
     def test_expires_document_session_when_activity_timestamp_is_missing(self):
@@ -36,6 +37,9 @@ class TestSessionExpiry(unittest.TestCase):
         self.assertEqual(self.state["document_messages"], [])
         self.assertIsNone(self.state["document_last_activity_at"])
         self.assertEqual(self.state["uploader_key"], 1)
+        self.assertIsNone(
+            self.state["uploaded_document_owner_id"]
+        )
 
         # Existing Knowledge Base conversation must remain untouched.
         self.assertEqual(
@@ -81,6 +85,9 @@ class TestSessionExpiry(unittest.TestCase):
         self.assertEqual(self.state["document_messages"], [])
         self.assertIsNone(self.state["document_last_activity_at"])
         self.assertEqual(self.state["uploader_key"], 1)
+        self.assertIsNone(
+            self.state["uploaded_document_owner_id"]
+        )
 
     def test_expiry_preserves_knowledge_base_history(self):
         original_messages = list(self.state["messages"])
@@ -158,6 +165,8 @@ class TestSessionExpiry(unittest.TestCase):
         self.state["embedded_document_chunks"] = None
         self.state["uploaded_document_hash"] = None
         self.state["uploaded_document_name"] = None
+        self.state["uploaded_document_owner_id"] = None
+        self.state["document_messages"] = []
 
         self.assertFalse(
             expire_document_session(self.state, now=5000)
@@ -168,6 +177,20 @@ class TestSessionExpiry(unittest.TestCase):
             self.state["messages"],
             [{"role": "assistant", "content": "KB history"}],
         )
+
+    def test_expires_orphaned_document_conversation_without_timestamp(self):
+        self.state["embedded_document_chunks"] = None
+        self.state["uploaded_document_hash"] = None
+        self.state["uploaded_document_name"] = None
+        self.state["uploaded_document_owner_id"] = None
+
+        self.assertTrue(
+            expire_document_session(self.state, now=5000)
+        )
+
+        self.assertEqual(self.state["document_messages"], [])
+        self.assertIsNone(self.state["document_last_activity_at"])
+        self.assertEqual(self.state["uploader_key"], 1)
 
 
 

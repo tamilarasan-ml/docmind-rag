@@ -247,6 +247,91 @@ Create a local `.env` file using `.env.example` as a reference. Configure the re
 
 **Never commit credentials or secrets.**
 
+### Step 2A — Configure Google and Microsoft authentication
+
+DOCMIND uses **Streamlit's native OpenID Connect (OIDC) authentication** to support Google and Microsoft sign-in.
+
+Authentication is implemented using:
+- `st.login()` to initiate provider sign-in.
+- `st.user` to access the authenticated identity.
+- `st.logout()` to sign out and clear the Streamlit identity cookie.
+
+Streamlit handles the OIDC authentication flow. DOCMIND validates the returned issuer and subject before accepting an identity.
+
+#### 1. Register applications with the identity providers
+
+**Microsoft Entra ID**
+
+1. Open the [Microsoft Entra admin center](https://entra.microsoft.com/).
+2. Navigate to **Identity → Applications → App registrations**.
+3. Select **New registration**.
+4. Register the application with the appropriate supported account types.
+5. Under **Authentication**, add a **Web** platform redirect URI.
+6. Record the Application (client) ID and create a client secret under **Certificates & secrets**.
+
+For the current implementation, configure the application registration to support multiple organizational directories. If personal Microsoft accounts must also be supported, select the corresponding organizational and personal Microsoft account option.
+
+**Google**
+
+1. Open the [Google Cloud Console](https://console.cloud.google.com/).
+2. Configure the Google Auth Platform and create an OAuth client.
+3. Select **Web application** as the application type.
+4. Add the authorized redirect URI described below.
+5. Record the client ID and client secret.
+
+#### 2. Configure Streamlit secrets
+
+Create or update `.streamlit/secrets.toml` for local development.
+
+```toml
+[auth]
+redirect_uri = "http://localhost:8501/oauth2callback"
+cookie_secret = "YOUR_STRONG_RANDOM_COOKIE_SECRET"
+
+[auth.google]
+client_id = "YOUR_GOOGLE_CLIENT_ID"
+client_secret = "YOUR_GOOGLE_CLIENT_SECRET"
+server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+
+[auth.microsoft]
+client_id = "YOUR_MICROSOFT_CLIENT_ID"
+client_secret = "YOUR_MICROSOFT_CLIENT_SECRET"
+server_metadata_url = "https://login.microsoftonline.com/{tenant}/v2.0/.well-known/openid-configuration"
+```
+
+Replace `{tenant}` with the appropriate Microsoft tenant identifier or supported tenant endpoint for the registered account types.
+
+The `redirect_uri` and `cookie_secret` settings are shared by both identity providers. Generate a strong, random cookie secret and keep it confidential.
+
+#### 3. Configure redirect URIs
+
+The redirect URI must exactly match the URI registered with each identity provider.
+
+For local development:
+
+```text
+http://localhost:8501/oauth2callback
+```
+
+For a deployed application, use the application's HTTPS URL followed by `/oauth2callback`.
+
+Register the corresponding redirect URI in both Google Cloud and Microsoft Entra ID.
+
+#### 4. Security considerations
+
+- Never commit `.streamlit/secrets.toml` or expose client secrets in source code.
+- Store authentication credentials securely using the deployment platform's secrets management.
+- Use HTTPS for deployed environments.
+- Local HTTP redirects are permitted for `localhost` and `127.0.0.1`.
+- DOCMIND validates supported Google and Microsoft issuer formats and requires a valid subject before establishing its application-level identity.
+- User-specific session data is cleared when signing out or changing accounts.
+
+#### 5. Authentication implementation
+
+The authentication implementation is maintained in `src/authentication.py`.
+
+The application uses Streamlit's native OIDC identity information rather than a custom MSAL authentication flow or independent ID-token validation implementation.
+
 ### Step 3 — Run the ingestion and indexing pipeline
 
 Run the project scripts in this order:
@@ -265,6 +350,7 @@ streamlit run src/app.py
 ```
 
 Refer to the repository files and `.env.example` for the current configuration details.
+
 
 ## 11. Project Structure
 
