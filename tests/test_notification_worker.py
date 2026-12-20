@@ -1,4 +1,5 @@
 """Focused tests for the DOCMIND PR-08 notification worker."""
+import os
 import tempfile
 import time
 from pathlib import Path
@@ -330,6 +331,24 @@ class TestNotificationWorker(unittest.TestCase):
     def test_invalid_retention_enabled_value_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "must be true or false"):
             notification_worker.get_retention_config()
+
+    @patch.dict(
+        "os.environ",
+        {
+            "DOCMIND_ALERT_RETENTION_ENABLED": "false",
+            "DOCMIND_ALERT_EVENT_RETENTION_DAYS": "invalid",
+            "DOCMIND_ALERT_NOTIFICATION_RETENTION_DAYS": "invalid",
+            "DOCMIND_ALERT_RETENTION_BATCH_SIZE": "invalid",
+        },
+        clear=True,
+    )
+    def test_invalid_retention_settings_are_ignored_when_disabled(self):
+        config = notification_worker.get_retention_config()
+
+        self.assertFalse(config["enabled"])
+        self.assertEqual(config["event_retention_days"], 90)
+        self.assertEqual(config["notification_retention_days"], 30)
+        self.assertEqual(config["batch_size"], 100)
 
     @patch.dict(
         "os.environ",

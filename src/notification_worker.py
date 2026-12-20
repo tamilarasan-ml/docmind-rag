@@ -41,6 +41,18 @@ def get_retention_config():
             "DOCMIND_ALERT_RETENTION_ENABLED must be true or false"
         )
 
+    # Optional cleanup settings must not affect notification delivery
+    # when retention cleanup is disabled.
+    if enabled_value == "false":
+        return {
+            "enabled": False,
+            "event_retention_days": DEFAULT_EVENT_RETENTION_DAYS,
+            "notification_retention_days": (
+                DEFAULT_NOTIFICATION_RETENTION_DAYS
+            ),
+            "batch_size": DEFAULT_RETENTION_BATCH_SIZE,
+        }
+
     def read_positive_integer(name, default):
         raw_value = os.getenv(name, str(default))
 
@@ -59,7 +71,7 @@ def get_retention_config():
         return value
 
     return {
-        "enabled": enabled_value == "true",
+        "enabled": True,
         "event_retention_days": read_positive_integer(
             "DOCMIND_ALERT_EVENT_RETENTION_DAYS",
             DEFAULT_EVENT_RETENTION_DAYS,
