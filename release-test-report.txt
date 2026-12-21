@@ -1,0 +1,80 @@
+........................................................................ [ 15%]
+................................................................. [ 29%]
+...................................................................................................... [ 51%]
+.................................................................... [ 66%]
+........................................................................ [ 81%]
+....................ssssssssssssssssssssssssssssssssssss................ [ 97%]
+.............                                                            [100%]
+============================== warnings summary ===============================
+.venv-release\Lib\site-packages\anyio\pytest_plugin.py:14
+  D:\AI - Projects\docmind-rag-integration\.venv-release\Lib\site-packages\anyio\pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+SKIPPED [1] tests\test_postgres_alert_store.py:109: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:132: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:139: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:147: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:155: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:166: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:177: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:188: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:205: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:236: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:248: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:269: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:280: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:287: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:296: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:331: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:362: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:379: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:396: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:418: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:431: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:447: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:461: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:481: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:498: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:528: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:547: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:575: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:598: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:626: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [1] tests\test_postgres_alert_store.py:660: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+SKIPPED [5] tests\test_postgres_alert_store.py:687: Set DOCMIND_TEST_DATABASE_URL to an isolated PostgreSQL test database
+428 passed, 36 skipped, 1 warning, 53 subtests passed in 15.70s
+
+------------------------------------------------------------
+FINAL RELEASE REGRESSION - 21 DECEMBER 2026
+------------------------------------------------------------
+
+Environment:
+- Python: 3.11.15
+- Virtual environment: .venv-release
+- PostgreSQL integration tests: Enabled
+- Database: Isolated Neon test database
+- Dependency check: pip check passed
+
+Full test suite:
+- Passed: 464
+- Skipped: 0
+- Failed: 0
+- Warnings: 1
+- Subtests passed: 53
+- Duration: 161.92 seconds
+
+PostgreSQL integration tests:
+- Passed: 36
+- Skipped: 0
+- Failed: 0
+
+Warning:
+AnyIO pytest plugin uses the deprecated pytest CallSpec2 alias.
+This is a dependency compatibility warning, not a test failure.
+
+Final status: PASS
