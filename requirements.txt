@@ -54,7 +54,7 @@ six==1.17.0
 smmap==5.0.3
 sniffio==1.3.1
 starlette==1.3.1
-streamlit[auth] @ git+https://github.com/streamlit/streamlit.git@8938a6015cd256dea4f19a01ae8cbb540ff18c47
+streamlit[auth] @ https://github.com/tamilarasan-ml/docmind-rag/releases/download/streamlit-preview-1.68.0-pr18472/streamlit-1.68.0-py3-none-any.whl
 tenacity==9.1.4
 toml==0.10.2
 tqdm==4.68.4
