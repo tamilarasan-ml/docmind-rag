@@ -173,6 +173,13 @@ pdf_upload_enabled = (
     os.getenv("DOCMIND_ENABLE_PDF_UPLOAD", "").lower() == "true"
 )
 
+logger.info(
+    "PR12_CONFIG_DIAGNOSTIC DOCMIND_ENABLE_PDF_UPLOAD=%s",
+    os.getenv("DOCMIND_ENABLE_PDF_UPLOAD", "<missing>").lower()
+    if os.getenv("DOCMIND_ENABLE_PDF_UPLOAD") is not None
+    else "<missing>",
+)
+
 available_modes = ["Existing Knowledge Base"]
 
 if pdf_upload_enabled:
