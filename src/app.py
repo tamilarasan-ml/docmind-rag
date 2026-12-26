@@ -659,7 +659,11 @@ elif mode == "Feedback":
 
     try:
         feedback_manager = get_feedback_manager()
-    except Exception:
+    except Exception as exc:
+        log_app_exception(
+            "feedback_manager_initialization",
+            exc,
+        )
         st.error(
             "Feedback services are temporarily unavailable. "
             "Please try again later."
