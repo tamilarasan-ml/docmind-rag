@@ -652,7 +652,13 @@ elif mode == "Feedback":
 
     @st.cache_resource
     def get_feedback_manager():
-        store = PostgresFeedbackStore()
+        database_url = st.secrets.get(
+            "DOCMIND_FEEDBACK_DATABASE_URL",
+            os.getenv("DOCMIND_FEEDBACK_DATABASE_URL"),
+        )
+        store = PostgresFeedbackStore(
+            database_url=database_url,
+        )
         return FeedbackManager(store)
 
     st.subheader("DOCMIND Feedback")
