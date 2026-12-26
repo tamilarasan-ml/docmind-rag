@@ -288,7 +288,7 @@ class TestDocMindApp(unittest.TestCase):
 
         self.assertEqual(
             app.radio[0].options,
-            ["Existing Knowledge Base"],
+            ["Existing Knowledge Base", "Feedback"],
         )
 
         self.assertEqual(len(app.file_uploader), 0)

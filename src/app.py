@@ -79,6 +79,7 @@ if authenticated_user is None:
 
 # Bind this Streamlit session to one authenticated identity.
 current_user_id = authenticated_user["user_id"]
+
 previous_user_id = st.session_state.get("authenticated_user_id")
 
 if previous_user_id is not None and previous_user_id != current_user_id:
@@ -173,7 +174,10 @@ pdf_upload_enabled = (
     os.getenv("DOCMIND_ENABLE_PDF_UPLOAD", "").lower() == "true"
 )
 
-available_modes = ["Existing Knowledge Base"]
+available_modes = [
+    "Existing Knowledge Base",
+    "Feedback",
+]
 
 if pdf_upload_enabled:
     available_modes.append("Upload a PDF")
@@ -632,3 +636,43 @@ elif mode == "Upload a PDF":
                             "Unable to generate an answer "
                             "from this document. Please try again."
                         )
+
+
+# =========================================================
+# MODE 3 — FEEDBACK
+# =========================================================
+
+elif mode == "Feedback":
+
+    from feedback_access import is_feedback_owner
+    from feedback_ui import render_feedback_submission
+    from feedback_dashboard_ui import render_feedback_dashboard
+    from feedback_manager import FeedbackManager
+    from postgres_feedback_store import PostgresFeedbackStore
+
+    @st.cache_resource
+    def get_feedback_manager():
+        store = PostgresFeedbackStore()
+        return FeedbackManager(store)
+
+    st.subheader("DOCMIND Feedback")
+
+    try:
+        feedback_manager = get_feedback_manager()
+    except Exception:
+        st.error(
+            "Feedback services are temporarily unavailable. "
+            "Please try again later."
+        )
+    else:
+        render_feedback_submission(
+            feedback_manager,
+            authenticated_user,
+        )
+        if is_feedback_owner(current_user_id):
+            st.divider()
+
+            render_feedback_dashboard(
+                feedback_manager,
+                authenticated_user,
+            )
