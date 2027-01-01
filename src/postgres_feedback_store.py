@@ -192,6 +192,7 @@ class PostgresFeedbackStore:
                 cursor.execute(query, (status, feedback_id))
                 return cursor.fetchone()
 
+
     def close(self):
         """Release the PostgreSQL connection pool."""
 

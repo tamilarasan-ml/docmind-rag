@@ -1,4 +1,5 @@
 import pytest
+import feedback_access
 
 from feedback_access import (
     FeedbackAuthorizationError,
@@ -159,3 +160,34 @@ def test_owner_id_with_surrounding_spaces_is_normalized(monkeypatch):
     )
 
     assert is_feedback_owner(OWNER_ID) is True
+
+def test_reads_owner_ids_from_streamlit_secrets(monkeypatch):
+    monkeypatch.delenv("DOCMIND_FEEDBACK_OWNER_IDS", raising=False)
+    monkeypatch.setattr(
+        feedback_access.st,
+        "secrets",
+        {"DOCMIND_FEEDBACK_OWNER_IDS": OWNER_ID},
+    )
+
+    assert get_feedback_owner_ids() == {OWNER_ID}
+
+
+def test_environment_is_fallback_when_streamlit_secret_is_empty(monkeypatch):
+    monkeypatch.setattr(
+        feedback_access.st,
+        "secrets",
+        {"DOCMIND_FEEDBACK_OWNER_IDS": ""},
+    )
+    monkeypatch.setenv("DOCMIND_FEEDBACK_OWNER_IDS", OTHER_USER_ID)
+
+    assert get_feedback_owner_ids() == {OTHER_USER_ID}
+
+def test_streamlit_secret_takes_precedence_over_environment(monkeypatch):
+    monkeypatch.setattr(
+        feedback_access.st,
+        "secrets",
+        {"DOCMIND_FEEDBACK_OWNER_IDS": OWNER_ID},
+    )
+    monkeypatch.setenv("DOCMIND_FEEDBACK_OWNER_IDS", OTHER_USER_ID)
+
+    assert get_feedback_owner_ids() == {OWNER_ID}

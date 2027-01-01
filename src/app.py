@@ -15,14 +15,24 @@ from session_expiry import (
     mark_document_activity,
     expire_document_session,
 )
-
+from document_service_factory import (
+    create_document_library_service,
+    resolve_document_service_config,
+)
+from document_gateway_signer import (
+    create_gateway_assertion,
+    AssertionSigningError,
+)
+from document_gateway_client import (
+    DocumentGatewayClient,
+    DocumentGatewayError,
+)
 
 # ---------------------------------------------------------
 # Application diagnostics
 # ---------------------------------------------------------
 
 logger = logging.getLogger("docmind.diagnostics")
-
 
 
 def log_app_exception(event, exc):
@@ -56,7 +66,20 @@ def log_app_exception(event, exc):
             exception_hash,
         )
 
+@st.cache_resource
+def get_document_library_service():
+    """Create and cache persistent document-management services."""
 
+    config = resolve_document_service_config(
+        secrets=st.secrets,
+        environ=os.environ,
+    )
+
+    return create_document_library_service(config)
+
+def get_document_gateway_client(authenticated_user):
+    """Create a gateway client for the currently authenticated user."""
+    return DocumentGatewayClient(authenticated_user)
 
 # ---------------------------------------------------------
 # Streamlit configuration
@@ -164,6 +187,12 @@ if "embedded_document_chunks" not in st.session_state:
 if "uploaded_document_owner_id" not in st.session_state:
     st.session_state.uploaded_document_owner_id = None
 
+if "active_document_id" not in st.session_state:
+    st.session_state.active_document_id = None
+
+if "active_conversation_id" not in st.session_state:
+    st.session_state.active_conversation_id = None
+
 
 # ---------------------------------------------------------
 # Application mode selection
@@ -237,6 +266,8 @@ if has_private_document_state:
         st.session_state.document_messages = []
         st.session_state.document_last_activity_at = None
         st.session_state.uploader_key = uploader_key + 1
+        st.session_state.active_document_id = None
+        st.session_state.active_conversation_id = None
 
         st.error(
             "Access to this uploaded document was denied. "
@@ -347,6 +378,264 @@ elif mode == "Upload a PDF":
         "using document-specific retrieval."
     )
 
+    # -------------------------------------------------
+    # Persistent Document Library
+    # -------------------------------------------------
+
+    persistent_documents_enabled = (
+        pdf_upload_enabled
+        and os.getenv(
+            "DOCMIND_ENABLE_PERSISTENT_DOCUMENTS",
+            "",
+        ).lower() == "true"
+    )
+
+    document_gateway_enabled = (
+        persistent_documents_enabled
+        and os.getenv(
+            "DOCMIND_ENABLE_DOCUMENT_GATEWAY",
+            "",
+        ).lower() == "true"
+    )
+
+
+    document_gateway_client = None
+
+    if document_gateway_enabled:
+        try:
+            document_gateway_client = get_document_gateway_client(
+                authenticated_user
+            )
+        except Exception as exc:
+            log_app_exception(
+                "document_gateway_initialization",
+                exc,
+            )
+            st.error(
+                "The document service is temporarily unavailable. "
+                "Please try again later."
+            )
+            st.stop()
+
+    if persistent_documents_enabled:
+
+        st.subheader("Previously Uploaded Documents")
+
+        try:
+
+            if document_gateway_enabled:
+                saved_documents = document_gateway_client.list_documents()
+
+            else:
+                document_service = get_document_library_service()
+
+                saved_documents = document_service.list_documents(
+                    current_user_id
+                )
+
+            ready_documents = {
+                str(document["document_id"]): document
+                for document in saved_documents
+                if document.get("status") == "ready"
+            }
+
+            other_documents = [
+                document
+                for document in saved_documents
+                if document.get("status") != "ready"
+            ]
+
+            if not saved_documents:
+                st.info(
+                    "You have not uploaded any documents yet."
+                )
+
+            else:
+
+                for document in other_documents:
+                    document_id = str(document["document_id"])
+                    document_status = document["status"]
+
+                    st.caption(
+                        f"{document['filename']} — "
+                        f"{document_status.capitalize()}"
+                    )
+
+                    if document_status == "failed":
+                        if st.button(
+                            "Retry processing",
+                            key=f"retry_document_{document_id}",
+                            type="secondary",
+                        ):
+                            try:
+                                with st.spinner(
+                                    "Retrying document processing..."
+                                ):
+                                    if document_gateway_enabled:
+                                        retry_result = (
+                                            document_gateway_client.retry_document(
+                                                document_id
+                                            )
+                                        )
+                                    else:
+                                        retry_result = document_service.retry_document(
+                                            document_id,
+                                            current_user_id,
+                                        )
+
+                                if retry_result is None:
+                                    st.error(
+                                        "Unable to retry this document."
+                                    )
+                                else:
+                                    st.success(
+                                        "Document processing retry completed."
+                                    )
+                                    st.rerun()
+
+                            except Exception as exc:
+                                log_app_exception(
+                                    "document_retry",
+                                    exc,
+                                )
+                                st.error(
+                                    "Unable to retry document processing. "
+                                    "Please try again."
+                                )
+
+                if ready_documents:
+
+                    selected_library_document_id = st.selectbox(
+                        "Select a saved document",
+                        options=[
+                            "",
+                            *ready_documents.keys(),
+                        ],
+                        format_func=lambda document_id: (
+                            "Choose a document..."
+                            if not document_id
+                            else ready_documents[document_id]["filename"]
+                        ),
+                        key="selected_library_document_id",
+                    )
+
+                    if selected_library_document_id:
+
+                        selected_document = ready_documents[
+                            selected_library_document_id
+                        ]
+
+                        st.caption(
+                            "Selected document: "
+                            + selected_document["filename"]
+                        )
+
+                        if (
+                            selected_library_document_id
+                            != st.session_state.active_document_id
+                        ):
+
+                            try:
+                                with st.spinner(
+                                    "Restoring document and conversation..."
+                                ):
+
+                                    if document_gateway_enabled:
+                                        restored = (
+                                            document_gateway_client.open_document(
+                                                selected_library_document_id
+                                            )
+                                        )
+                                    else:
+                                        restored = (
+                                            document_service.open_document(
+                                                selected_library_document_id,
+                                                current_user_id,
+                                            )
+                                        )
+
+                                if restored is None:
+                                    st.error(
+                                        "Unable to open this document."
+                                    )
+
+                                else:
+                                    st.session_state.active_document_id = (
+                                        str(
+                                            restored["document"]["document_id"]
+                                        )
+                                    )
+
+                                    st.session_state.active_conversation_id = (
+                                        str(
+                                            restored["conversation"][
+                                                "conversation_id"
+                                            ]
+                                        )
+                                    )
+
+                                    st.session_state.uploaded_document_name = (
+                                        restored["document"]["filename"]
+                                    )
+
+                                    st.session_state.uploaded_document_owner_id = (
+                                        current_user_id
+                                    )
+
+                                    st.session_state.uploaded_document_hash = (
+                                        restored["document"].get("sha256")
+                                    )
+
+                                    if document_gateway_enabled:
+                                        st.session_state.embedded_document_chunks = None
+                                    else:
+                                        st.session_state.embedded_document_chunks = (
+                                            restored["chunks"]
+                                        )
+
+                                    st.session_state.document_messages = [
+                                        {
+                                            "role": message["role"],
+                                            "content": message["content"],
+                                            **(
+                                                {"sources": message["citations"]}
+                                                if message.get("citations")
+                                                else {}
+                                            ),
+                                        }
+                                        for message in restored["messages"]
+                                    ]
+
+                                    st.rerun()
+
+                            except Exception as exc:
+                                log_app_exception(
+                                    "persistent_document_open",
+                                    exc,
+                                )
+
+                                st.error(
+                                    "Unable to restore this document. "
+                                    "Please try again."
+                                )
+
+                else:
+                    st.info(
+                        "No documents are currently ready to open."
+                    )
+
+        except Exception as exc:
+            log_app_exception(
+                "persistent_document_library",
+                exc,
+            )
+
+            st.warning(
+                "The persistent document library is not "
+                "available yet."
+            )
+
+
     if "uploader_key" not in st.session_state:
         st.session_state.uploader_key = 0
 
@@ -362,7 +651,13 @@ elif mode == "Upload a PDF":
         # Preserve an existing processed document when the uploader
         # is empty, including after switching application modes.
 
-        if not st.session_state.embedded_document_chunks:
+        if (
+            not st.session_state.embedded_document_chunks
+            and not (
+                document_gateway_enabled
+                and st.session_state.active_document_id
+            )
+        ):
             st.info(
                 "Upload a PDF to begin asking questions."
             )
@@ -416,6 +711,8 @@ elif mode == "Upload a PDF":
 
                 st.session_state.uploaded_document_hash = None
                 st.session_state.uploaded_document_name = None
+                st.session_state.active_document_id = None
+                st.session_state.active_conversation_id = None
 
                 try:
 
@@ -423,54 +720,118 @@ elif mode == "Upload a PDF":
                         "Processing PDF and generating embeddings..."
                     ):
 
-                        # Extract text and create chunks.
+                        if document_gateway_enabled:
 
-                        chunks = process_uploaded_pdf(
-                            pdf_bytes
-                        )
-
-                        # Sanitize document text before sending it for embeddings.
-
-                        security_result = prepare_safe_evidence(chunks)
-                        safe_chunks = security_result["chunks"]
-
-                        # Generate embeddings using sanitized text only.
-
-                        embedded_safe_chunks = embed_document_chunks(
-                            safe_chunks
-                        )
-
-                        # Validate embedding count and chunk alignment.
-
-                        if len(embedded_safe_chunks) != len(chunks):
-                            raise ValueError(
-                                "Document embedding count does not match the original chunk count."
+                            # Upload through the authenticated document gateway.
+                            upload_result = document_gateway_client.upload_document(
+                                filename=uploaded_file.name,
+                                pdf_bytes=pdf_bytes,
                             )
 
-                        # Preserve original document text and metadata.
-                        # Attach embeddings generated from sanitized text.
+                            document_id = str(
+                                upload_result["document"]["document_id"]
+                            )
 
-                        embedded_chunks = []
+                            st.session_state.active_document_id = document_id
 
-                        for original_chunk, safe_chunk in zip(chunks, embedded_safe_chunks):
+                            st.session_state.active_conversation_id = str(
+                                upload_result["conversation"]["conversation_id"]
+                            )
 
-                            if (
-                                original_chunk.get("id") != safe_chunk.get("id")
-                                or original_chunk.get("page") != safe_chunk.get("page")
-                            ):
-                                raise ValueError(
-                                    "Document embedding order does not match the original chunks."
+                            # Chunks remain on the gateway; never load them into Streamlit.
+                            embedded_chunks = None
+                            st.session_state.document_messages = []
+
+                        elif persistent_documents_enabled:
+
+                            # Preserve the existing direct-service upload path.
+                            document_service = get_document_library_service()
+
+                            upload_result = document_service.upload_document(
+                                owner_user_id=current_user_id,
+                                filename=uploaded_file.name,
+                                pdf_bytes=pdf_bytes,
+                            )
+
+                            document_id = str(
+                                upload_result["document"]["document_id"]
+                            )
+
+                            # Restore the persisted chunks and conversation.
+                            restored = document_service.open_document(
+                                document_id,
+                                current_user_id,
+                            )
+
+                            if restored is None:
+                                raise RuntimeError(
+                                    "Unable to restore the uploaded document."
                                 )
 
-                            if "embedding" not in safe_chunk:
-                                raise ValueError(
-                                    "A document chunk is missing its generated embedding."
-                             )
+                            embedded_chunks = restored["chunks"]
 
-                            embedded_chunks.append({
-                                **original_chunk,
-                                "embedding": safe_chunk["embedding"],
-                            })
+                            st.session_state.active_document_id = document_id
+
+                            st.session_state.active_conversation_id = str(
+                                restored["conversation"]["conversation_id"]
+                            )
+
+                            st.session_state.document_messages = [
+                                {
+                                    "role": message["role"],
+                                    "content": message["content"],
+                                    **(
+                                        {"sources": message["citations"]}
+                                        if message["citations"]
+                                        else {}
+                                    ),
+                                }
+                                for message in restored["messages"]
+                            ]
+
+                        else:
+
+                            # Retain the existing in-memory processing path.
+                            chunks = process_uploaded_pdf(pdf_bytes)
+
+                            security_result = prepare_safe_evidence(chunks)
+                            safe_chunks = security_result["chunks"]
+
+                            embedded_safe_chunks = embed_document_chunks(
+                                safe_chunks
+                            )
+
+                            if len(embedded_safe_chunks) != len(chunks):
+                                raise ValueError(
+                                    "Document embedding count does not match the original chunk count."
+                                )
+
+                            embedded_chunks = []
+
+                            for original_chunk, safe_chunk in zip(
+                                chunks,
+                                embedded_safe_chunks,
+                            ):
+
+                                if (
+                                    original_chunk.get("id")
+                                    != safe_chunk.get("id")
+                                    or original_chunk.get("page")
+                                    != safe_chunk.get("page")
+                                ):
+                                    raise ValueError(
+                                        "Document embedding order does not match the original chunks."
+                                    )
+
+                                if "embedding" not in safe_chunk:
+                                    raise ValueError(
+                                        "A document chunk is missing its generated embedding."
+                                    )
+
+                                embedded_chunks.append({
+                                    **original_chunk,
+                                    "embedding": safe_chunk["embedding"],
+                                })
 
                     # Store the processed document in session state.
 
@@ -508,6 +869,8 @@ elif mode == "Upload a PDF":
                     st.session_state.uploaded_document_hash = None
                     st.session_state.uploaded_document_name = None
                     st.session_state.document_messages = []
+                    st.session_state.active_document_id = None
+                    st.session_state.active_conversation_id = None
                     st.session_state.document_last_activity_at = None
 
                     st.error(
@@ -515,21 +878,29 @@ elif mode == "Upload a PDF":
                         "Please try another document."
                     )
 
+
     # -------------------------------------------------
     # Step 3: Display document information
     # -------------------------------------------------
 
-    if st.session_state.embedded_document_chunks:
+    document_is_active = (
+        bool(st.session_state.active_document_id)
+        if document_gateway_enabled
+        else bool(st.session_state.embedded_document_chunks)
+    )
+
+    if document_is_active:
 
         st.success(
             f"Active document: "
             f"{st.session_state.uploaded_document_name}"
         )
 
-        st.caption(
-            f"Indexed chunks: "
-            f"{len(st.session_state.embedded_document_chunks)}"
-        )
+        if not document_gateway_enabled:
+            st.caption(
+                f"Indexed chunks: "
+                f"{len(st.session_state.embedded_document_chunks)}"
+            )
 
         if st.button(
             "Remove Document",
@@ -537,16 +908,43 @@ elif mode == "Upload a PDF":
             key="remove_uploaded_document",
         ):
 
-            st.session_state.embedded_document_chunks = None
-            st.session_state.uploaded_document_owner_id = None
-            st.session_state.uploaded_document_hash = None
-            st.session_state.uploaded_document_name = None
-            st.session_state.document_messages = []
-            st.session_state.document_last_activity_at = None
+            try:
+                if document_gateway_enabled:
 
-            st.session_state.uploader_key += 1
+                    if not st.session_state.active_document_id:
+                        raise RuntimeError(
+                            "No active document is available for deletion."
+                        )
 
-            st.rerun()
+                    with st.spinner("Deleting document permanently..."):
+                        document_gateway_client.delete_document(
+                            st.session_state.active_document_id
+                        )
+
+                # Clear local session state after successful deletion,
+                # or immediately for non-gateway modes.
+                st.session_state.embedded_document_chunks = None
+                st.session_state.uploaded_document_owner_id = None
+                st.session_state.uploaded_document_hash = None
+                st.session_state.uploaded_document_name = None
+                st.session_state.document_messages = []
+                st.session_state.active_document_id = None
+                st.session_state.active_conversation_id = None
+                st.session_state.document_last_activity_at = None
+
+                st.session_state.uploader_key += 1
+
+                st.success("Document removed successfully.")
+                st.rerun()
+
+            except Exception as exc:
+                log_app_exception("document_deletion", exc)
+
+                st.error(
+                    "Unable to delete the document. "
+                    "Please try again."
+                )
+
 
         # -------------------------------------------------
         # Step 4: Display conversation history
@@ -581,6 +979,7 @@ elif mode == "Upload a PDF":
 
             mark_document_activity(st.session_state)
 
+            # Preserve the user's question even if answer generation fails.
             st.session_state.document_messages.append(
                 {
                     "role": "user",
@@ -599,24 +998,67 @@ elif mode == "Upload a PDF":
 
                     try:
 
-                        answer, chunks = answer_uploaded_document(
-                            question=question,
-                            embedded_chunks=(
-                                st.session_state.embedded_document_chunks
-                            ),
-                        )
+                        if document_gateway_enabled:
+
+                            if not st.session_state.active_document_id:
+                                raise RuntimeError(
+                                    "No active document is available."
+                                )
+
+                            result = document_gateway_client.chat_document(
+                                st.session_state.active_document_id,
+                                question,
+                            )
+
+                            answer = result["answer"]
+                            chunks = result.get("sources") or []
+
+                        elif persistent_documents_enabled:
+
+                            if not st.session_state.active_conversation_id:
+                                raise RuntimeError(
+                                    "No active document conversation is available."
+                                )
+
+                            document_service = get_document_library_service()
+
+                            result = document_service.answer_and_save(
+                                conversation_id=(
+                                    st.session_state.active_conversation_id
+                                ),
+                                owner_user_id=current_user_id,
+                                question=question,
+                                embedded_chunks=(
+                                    st.session_state.embedded_document_chunks
+                                ),
+                            )
+
+                            answer = result["answer"]
+                            chunks = result.get("sources") or []
+
+                        else:
+
+                            answer, chunks = answer_uploaded_document(
+                                question=question,
+                                embedded_chunks=(
+                                    st.session_state.embedded_document_chunks
+                                ),
+                            )
 
                         st.write(answer)
 
-                        with st.expander("Sources"):
+                        if chunks:
+                            with st.expander("Sources"):
 
-                            for chunk in chunks:
+                                for chunk in chunks:
 
-                                st.markdown(
-                                    f"**Page {chunk['page']}:** "
-                                    f"{chunk['text'][:200]}..."
-                                )
+                                    st.markdown(
+                                        f"**Page {chunk['page']}:** "
+                                        f"{chunk['text'][:200]}..."
+                                    )
 
+                        # Keep the local conversation history consistent
+                        # across gateway, direct-persistent and in-memory modes.
                         st.session_state.document_messages.append(
                             {
                                 "role": "assistant",
@@ -632,13 +1074,67 @@ elif mode == "Upload a PDF":
                             exc,
                         )
 
+                        # Reload persisted conversation history after failure.
+                        if (
+                            persistent_documents_enabled
+                            and st.session_state.active_document_id
+                        ):
+                            try:
+
+                                if document_gateway_enabled:
+                                    restored = (
+                                        document_gateway_client.open_document(
+                                            st.session_state.active_document_id
+                                        )
+                                    )
+                                else:
+                                    restored = (
+                                        get_document_library_service().open_document(
+                                            st.session_state.active_document_id,
+                                            current_user_id,
+                                        )
+                                    )
+
+                                if restored is not None:
+                                    st.session_state.document_messages = [
+                                        {
+                                            "role": message["role"],
+                                            "content": message["content"],
+                                            **(
+                                                {"sources": message["citations"]}
+                                                if message.get("citations")
+                                                else {}
+                                            ),
+                                        }
+                                        for message in restored["messages"]
+                                    ]
+
+                                    # Retain the current question if the
+                                    # backend did not persist it.
+                                    if not (
+                                        st.session_state.document_messages
+                                        and st.session_state.document_messages[-1].get("role") == "user"
+                                        and st.session_state.document_messages[-1].get("content") == question
+                                    ):
+                                        st.session_state.document_messages.append(
+                                            {
+                                                "role": "user",
+                                                "content": question,
+                                            }
+                                        )
+
+                            except Exception as refresh_exc:
+                                log_app_exception(
+                                    "persistent_conversation_refresh",
+                                    refresh_exc,
+                                )
+
                         st.error(
                             "Unable to generate an answer "
                             "from this document. Please try again."
                         )
 
-
-# =========================================================
+        # -------------------------------------------------
 # MODE 3 — FEEDBACK
 # =========================================================
 

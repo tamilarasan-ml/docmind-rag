@@ -42,3 +42,15 @@ data/JQL_original_verified.pdf
 
 # PR-08 isolated Neon test credentials
 .env.neon-test-pr08
+
+**/local.settings.json
+# Generated Azure Functions deployment artifacts
+/build/
+
+# Local Python environments
+.venv-release/
+
+# Local source and deployment archives
+/src.zip
+/document_gateway.zip
+/streamlit-*.whl

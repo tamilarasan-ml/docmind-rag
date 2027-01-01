@@ -1,5 +1,5 @@
 
-import fitz
+import pymupdf as fitz
 
 
 MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
