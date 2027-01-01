@@ -19,13 +19,20 @@ from document_service_factory import (
     create_document_library_service,
     resolve_document_service_config,
 )
+from document_gateway_signer import (
+    create_gateway_assertion,
+    AssertionSigningError,
+)
+from document_gateway_client import (
+    DocumentGatewayClient,
+    DocumentGatewayError,
+)
 
 # ---------------------------------------------------------
 # Application diagnostics
 # ---------------------------------------------------------
 
 logger = logging.getLogger("docmind.diagnostics")
-
 
 
 def log_app_exception(event, exc):
@@ -69,6 +76,10 @@ def get_document_library_service():
     )
 
     return create_document_library_service(config)
+
+def get_document_gateway_client(authenticated_user):
+    """Create a gateway client for the currently authenticated user."""
+    return DocumentGatewayClient(authenticated_user)
 
 # ---------------------------------------------------------
 # Streamlit configuration
@@ -366,6 +377,7 @@ elif mode == "Upload a PDF":
         "Upload a text-based PDF and ask questions "
         "using document-specific retrieval."
     )
+
     # -------------------------------------------------
     # Persistent Document Library
     # -------------------------------------------------
@@ -378,17 +390,48 @@ elif mode == "Upload a PDF":
         ).lower() == "true"
     )
 
+    document_gateway_enabled = (
+        persistent_documents_enabled
+        and os.getenv(
+            "DOCMIND_ENABLE_DOCUMENT_GATEWAY",
+            "",
+        ).lower() == "true"
+    )
+
+
+    document_gateway_client = None
+
+    if document_gateway_enabled:
+        try:
+            document_gateway_client = get_document_gateway_client(
+                authenticated_user
+            )
+        except Exception as exc:
+            log_app_exception(
+                "document_gateway_initialization",
+                exc,
+            )
+            st.error(
+                "The document service is temporarily unavailable. "
+                "Please try again later."
+            )
+            st.stop()
+
     if persistent_documents_enabled:
 
         st.subheader("Previously Uploaded Documents")
 
         try:
 
-            document_service = get_document_library_service()
+            if document_gateway_enabled:
+                saved_documents = document_gateway_client.list_documents()
 
-            saved_documents = document_service.list_documents(
-                current_user_id
-            )
+            else:
+                document_service = get_document_library_service()
+
+                saved_documents = document_service.list_documents(
+                    current_user_id
+                )
 
             ready_documents = {
                 str(document["document_id"]): document
@@ -410,11 +453,55 @@ elif mode == "Upload a PDF":
             else:
 
                 for document in other_documents:
+                    document_id = str(document["document_id"])
+                    document_status = document["status"]
 
                     st.caption(
                         f"{document['filename']} — "
-                        f"{document['status'].capitalize()}"
+                        f"{document_status.capitalize()}"
                     )
+
+                    if document_status == "failed":
+                        if st.button(
+                            "Retry processing",
+                            key=f"retry_document_{document_id}",
+                            type="secondary",
+                        ):
+                            try:
+                                with st.spinner(
+                                    "Retrying document processing..."
+                                ):
+                                    if document_gateway_enabled:
+                                        retry_result = (
+                                            document_gateway_client.retry_document(
+                                                document_id
+                                            )
+                                        )
+                                    else:
+                                        retry_result = document_service.retry_document(
+                                            document_id,
+                                            current_user_id,
+                                        )
+
+                                if retry_result is None:
+                                    st.error(
+                                        "Unable to retry this document."
+                                    )
+                                else:
+                                    st.success(
+                                        "Document processing retry completed."
+                                    )
+                                    st.rerun()
+
+                            except Exception as exc:
+                                log_app_exception(
+                                    "document_retry",
+                                    exc,
+                                )
+                                st.error(
+                                    "Unable to retry document processing. "
+                                    "Please try again."
+                                )
 
                 if ready_documents:
 
@@ -442,21 +529,30 @@ elif mode == "Upload a PDF":
                             "Selected document: "
                             + selected_document["filename"]
                         )
+
                         if (
                             selected_library_document_id
                             != st.session_state.active_document_id
                         ):
 
                             try:
-
                                 with st.spinner(
                                     "Restoring document and conversation..."
                                 ):
 
-                                    restored = document_service.open_document(
-                                        selected_library_document_id,
-                                        current_user_id,
-                                    )
+                                    if document_gateway_enabled:
+                                        restored = (
+                                            document_gateway_client.open_document(
+                                                selected_library_document_id
+                                            )
+                                        )
+                                    else:
+                                        restored = (
+                                            document_service.open_document(
+                                                selected_library_document_id,
+                                                current_user_id,
+                                            )
+                                        )
 
                                 if restored is None:
                                     st.error(
@@ -464,7 +560,6 @@ elif mode == "Upload a PDF":
                                     )
 
                                 else:
-
                                     st.session_state.active_document_id = (
                                         str(
                                             restored["document"]["document_id"]
@@ -479,10 +574,6 @@ elif mode == "Upload a PDF":
                                         )
                                     )
 
-                                    st.session_state.embedded_document_chunks = (
-                                        restored["chunks"]
-                                    )
-
                                     st.session_state.uploaded_document_name = (
                                         restored["document"]["filename"]
                                     )
@@ -492,8 +583,15 @@ elif mode == "Upload a PDF":
                                     )
 
                                     st.session_state.uploaded_document_hash = (
-                                        restored["document"]["sha256"]
+                                        restored["document"].get("sha256")
                                     )
+
+                                    if document_gateway_enabled:
+                                        st.session_state.embedded_document_chunks = None
+                                    else:
+                                        st.session_state.embedded_document_chunks = (
+                                            restored["chunks"]
+                                        )
 
                                     st.session_state.document_messages = [
                                         {
@@ -501,7 +599,7 @@ elif mode == "Upload a PDF":
                                             "content": message["content"],
                                             **(
                                                 {"sources": message["citations"]}
-                                                if message["citations"]
+                                                if message.get("citations")
                                                 else {}
                                             ),
                                         }
@@ -511,7 +609,6 @@ elif mode == "Upload a PDF":
                                     st.rerun()
 
                             except Exception as exc:
-
                                 log_app_exception(
                                     "persistent_document_open",
                                     exc,
@@ -528,7 +625,6 @@ elif mode == "Upload a PDF":
                     )
 
         except Exception as exc:
-
             log_app_exception(
                 "persistent_document_library",
                 exc,
@@ -555,7 +651,13 @@ elif mode == "Upload a PDF":
         # Preserve an existing processed document when the uploader
         # is empty, including after switching application modes.
 
-        if not st.session_state.embedded_document_chunks:
+        if (
+            not st.session_state.embedded_document_chunks
+            and not (
+                document_gateway_enabled
+                and st.session_state.active_document_id
+            )
+        ):
             st.info(
                 "Upload a PDF to begin asking questions."
             )
@@ -618,21 +720,37 @@ elif mode == "Upload a PDF":
                         "Processing PDF and generating embeddings..."
                     ):
 
-                        if persistent_documents_enabled:
+                        if document_gateway_enabled:
 
-                            # Persist the PDF, process it and generate
-                            # embeddings through the existing service.
-
-                            document_service = (
-                                get_document_library_service()
+                            # Upload through the authenticated document gateway.
+                            upload_result = document_gateway_client.upload_document(
+                                filename=uploaded_file.name,
+                                pdf_bytes=pdf_bytes,
                             )
 
-                            upload_result = (
-                                document_service.upload_document(
-                                    owner_user_id=current_user_id,
-                                    filename=uploaded_file.name,
-                                    pdf_bytes=pdf_bytes,
-                                )
+                            document_id = str(
+                                upload_result["document"]["document_id"]
+                            )
+
+                            st.session_state.active_document_id = document_id
+
+                            st.session_state.active_conversation_id = str(
+                                upload_result["conversation"]["conversation_id"]
+                            )
+
+                            # Chunks remain on the gateway; never load them into Streamlit.
+                            embedded_chunks = None
+                            st.session_state.document_messages = []
+
+                        elif persistent_documents_enabled:
+
+                            # Preserve the existing direct-service upload path.
+                            document_service = get_document_library_service()
+
+                            upload_result = document_service.upload_document(
+                                owner_user_id=current_user_id,
+                                filename=uploaded_file.name,
+                                pdf_bytes=pdf_bytes,
                             )
 
                             document_id = str(
@@ -640,7 +758,6 @@ elif mode == "Upload a PDF":
                             )
 
                             # Restore the persisted chunks and conversation.
-
                             restored = document_service.open_document(
                                 document_id,
                                 current_user_id,
@@ -653,16 +770,10 @@ elif mode == "Upload a PDF":
 
                             embedded_chunks = restored["chunks"]
 
-                            st.session_state.active_document_id = (
-                                document_id
-                            )
+                            st.session_state.active_document_id = document_id
 
-                            st.session_state.active_conversation_id = (
-                                str(
-                                    restored["conversation"][
-                                        "conversation_id"
-                                    ]
-                                )
+                            st.session_state.active_conversation_id = str(
+                                restored["conversation"]["conversation_id"]
                             )
 
                             st.session_state.document_messages = [
@@ -681,7 +792,6 @@ elif mode == "Upload a PDF":
                         else:
 
                             # Retain the existing in-memory processing path.
-
                             chunks = process_uploaded_pdf(pdf_bytes)
 
                             security_result = prepare_safe_evidence(chunks)
@@ -768,21 +878,29 @@ elif mode == "Upload a PDF":
                         "Please try another document."
                     )
 
+
     # -------------------------------------------------
     # Step 3: Display document information
     # -------------------------------------------------
 
-    if st.session_state.embedded_document_chunks:
+    document_is_active = (
+        bool(st.session_state.active_document_id)
+        if document_gateway_enabled
+        else bool(st.session_state.embedded_document_chunks)
+    )
+
+    if document_is_active:
 
         st.success(
             f"Active document: "
             f"{st.session_state.uploaded_document_name}"
         )
 
-        st.caption(
-            f"Indexed chunks: "
-            f"{len(st.session_state.embedded_document_chunks)}"
-        )
+        if not document_gateway_enabled:
+            st.caption(
+                f"Indexed chunks: "
+                f"{len(st.session_state.embedded_document_chunks)}"
+            )
 
         if st.button(
             "Remove Document",
@@ -790,18 +908,43 @@ elif mode == "Upload a PDF":
             key="remove_uploaded_document",
         ):
 
-            st.session_state.embedded_document_chunks = None
-            st.session_state.uploaded_document_owner_id = None
-            st.session_state.uploaded_document_hash = None
-            st.session_state.uploaded_document_name = None
-            st.session_state.document_messages = []
-            st.session_state.active_document_id = None
-            st.session_state.active_conversation_id = None
-            st.session_state.document_last_activity_at = None
+            try:
+                if document_gateway_enabled:
 
-            st.session_state.uploader_key += 1
+                    if not st.session_state.active_document_id:
+                        raise RuntimeError(
+                            "No active document is available for deletion."
+                        )
 
-            st.rerun()
+                    with st.spinner("Deleting document permanently..."):
+                        document_gateway_client.delete_document(
+                            st.session_state.active_document_id
+                        )
+
+                # Clear local session state after successful deletion,
+                # or immediately for non-gateway modes.
+                st.session_state.embedded_document_chunks = None
+                st.session_state.uploaded_document_owner_id = None
+                st.session_state.uploaded_document_hash = None
+                st.session_state.uploaded_document_name = None
+                st.session_state.document_messages = []
+                st.session_state.active_document_id = None
+                st.session_state.active_conversation_id = None
+                st.session_state.document_last_activity_at = None
+
+                st.session_state.uploader_key += 1
+
+                st.success("Document removed successfully.")
+                st.rerun()
+
+            except Exception as exc:
+                log_app_exception("document_deletion", exc)
+
+                st.error(
+                    "Unable to delete the document. "
+                    "Please try again."
+                )
+
 
         # -------------------------------------------------
         # Step 4: Display conversation history
@@ -836,6 +979,14 @@ elif mode == "Upload a PDF":
 
             mark_document_activity(st.session_state)
 
+            # Preserve the user's question even if answer generation fails.
+            st.session_state.document_messages.append(
+                {
+                    "role": "user",
+                    "content": question,
+                }
+            )
+
             with st.chat_message("user"):
                 st.write(question)
 
@@ -847,10 +998,23 @@ elif mode == "Upload a PDF":
 
                     try:
 
-                        if persistent_documents_enabled:
+                        if document_gateway_enabled:
 
-                            # answer_and_save() persists the user message
-                            # and assistant response. Avoid duplicate writes.
+                            if not st.session_state.active_document_id:
+                                raise RuntimeError(
+                                    "No active document is available."
+                                )
+
+                            result = document_gateway_client.chat_document(
+                                st.session_state.active_document_id,
+                                question,
+                            )
+
+                            answer = result["answer"]
+                            chunks = result.get("sources") or []
+
+                        elif persistent_documents_enabled:
+
                             if not st.session_state.active_conversation_id:
                                 raise RuntimeError(
                                     "No active document conversation is available."
@@ -874,14 +1038,6 @@ elif mode == "Upload a PDF":
 
                         else:
 
-                            # Preserve the existing session-based chat path.
-                            st.session_state.document_messages.append(
-                                {
-                                    "role": "user",
-                                    "content": question,
-                                }
-                            )
-
                             answer, chunks = answer_uploaded_document(
                                 question=question,
                                 embedded_chunks=(
@@ -901,14 +1057,8 @@ elif mode == "Upload a PDF":
                                         f"{chunk['text'][:200]}..."
                                     )
 
-                        if persistent_documents_enabled:
-                            st.session_state.document_messages.append(
-                                {
-                                    "role": "user",
-                                    "content": question,
-                                }
-                            )
-
+                        # Keep the local conversation history consistent
+                        # across gateway, direct-persistent and in-memory modes.
                         st.session_state.document_messages.append(
                             {
                                 "role": "assistant",
@@ -924,17 +1074,26 @@ elif mode == "Upload a PDF":
                             exc,
                         )
 
-                        # The persistent service saves the question before
-                        # answer generation. Reload history after a failure.
+                        # Reload persisted conversation history after failure.
                         if (
                             persistent_documents_enabled
                             and st.session_state.active_document_id
                         ):
                             try:
-                                restored = get_document_library_service().open_document(
-                                    st.session_state.active_document_id,
-                                    current_user_id,
-                                )
+
+                                if document_gateway_enabled:
+                                    restored = (
+                                        document_gateway_client.open_document(
+                                            st.session_state.active_document_id
+                                        )
+                                    )
+                                else:
+                                    restored = (
+                                        get_document_library_service().open_document(
+                                            st.session_state.active_document_id,
+                                            current_user_id,
+                                        )
+                                    )
 
                                 if restored is not None:
                                     st.session_state.document_messages = [
@@ -950,6 +1109,20 @@ elif mode == "Upload a PDF":
                                         for message in restored["messages"]
                                     ]
 
+                                    # Retain the current question if the
+                                    # backend did not persist it.
+                                    if not (
+                                        st.session_state.document_messages
+                                        and st.session_state.document_messages[-1].get("role") == "user"
+                                        and st.session_state.document_messages[-1].get("content") == question
+                                    ):
+                                        st.session_state.document_messages.append(
+                                            {
+                                                "role": "user",
+                                                "content": question,
+                                            }
+                                        )
+
                             except Exception as refresh_exc:
                                 log_app_exception(
                                     "persistent_conversation_refresh",
@@ -961,9 +1134,7 @@ elif mode == "Upload a PDF":
                             "from this document. Please try again."
                         )
 
-
-
-# =========================================================
+        # -------------------------------------------------
 # MODE 3 — FEEDBACK
 # =========================================================
 

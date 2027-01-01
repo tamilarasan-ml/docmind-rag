@@ -1,4 +1,4 @@
-import fitz
+import pymupdf as fitz
 
 from ingest import chunk_text
 from document_upload import MAX_PDF_PAGES

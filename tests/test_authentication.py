@@ -174,6 +174,8 @@ class TestAuthentication(unittest.TestCase):
         self.assertEqual(identity["user_id"], expected_user_id)
         self.assertEqual(identity["email"], "user@example.com")
         self.assertEqual(identity["name"], "Test User")
+        self.assertEqual(identity["identity_issuer"], self.GOOGLE_ISSUER)
+        self.assertEqual(identity["subject"], "google-user-123")
 
     @patch("authentication.st.user", new_callable=dict)
     def test_returns_microsoft_identity(self, mock_user):
@@ -203,6 +205,7 @@ class TestAuthentication(unittest.TestCase):
         self.assertEqual(identity["user_id"], expected_user_id)
         self.assertEqual(identity["email"], "user@example.com")
         self.assertEqual(identity["name"], "Test User")
+        self.assertEqual(identity["identity_issuer"], self.MICROSOFT_ISSUER)
 
     @patch("authentication.st.user", new_callable=dict)
     def test_same_microsoft_identity_produces_same_user_id(

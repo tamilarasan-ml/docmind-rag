@@ -1,7 +1,11 @@
+
 """Owner authorization for DOCMIND feedback management."""
 
 import os
 import re
+
+import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 
 
 OWNER_IDS_ENV = "DOCMIND_FEEDBACK_OWNER_IDS"
@@ -12,10 +16,24 @@ class FeedbackAuthorizationError(PermissionError):
     """Raised when a user is not authorized to manage feedback."""
 
 
+def _get_configured_owner_ids():
+    """Read owner configuration from Streamlit Secrets or environment."""
+
+    try:
+        configured_ids = st.secrets.get(OWNER_IDS_ENV, "")
+    except StreamlitSecretNotFoundError:
+        configured_ids = ""
+
+    if not isinstance(configured_ids, str) or not configured_ids.strip():
+        configured_ids = os.getenv(OWNER_IDS_ENV, "")
+
+    return configured_ids
+
+
 def get_feedback_owner_ids():
     """Return only valid, configured owner IDs."""
 
-    configured_ids = os.getenv(OWNER_IDS_ENV, "")
+    configured_ids = _get_configured_owner_ids()
 
     return {
         value.strip()

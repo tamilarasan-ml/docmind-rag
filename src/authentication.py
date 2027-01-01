@@ -77,6 +77,8 @@ def get_authenticated_user():
         return {
             "user_id": user_id,
             "provider": "google",
+            "identity_issuer": issuer,
+            "subject": subject,
             "email": user.get("email"),
             "name": user.get("name"),
         }
@@ -95,6 +97,7 @@ def get_authenticated_user():
         "user_id": user_id,
         "provider": "microsoft",
         "tenant_id": tenant_id,
+        "identity_issuer": issuer,
         "subject": subject,
         "email": user.get("email"),
         "name": user.get("name"),

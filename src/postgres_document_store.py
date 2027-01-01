@@ -558,6 +558,7 @@ class PostgresDocumentStore:
                     SET chunk_count = %s,
                         embedding_model = %s,
                         embedding_dimensions = %s,
+                        embedding_encoding = %s,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE document_id = %s
                       AND owner_user_id = %s;

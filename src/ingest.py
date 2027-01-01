@@ -1,5 +1,5 @@
 import os
-import fitz  # PyMuPDF
+import pymupdf as fitz
 
 
 def remove_repeated_boilerplate(pages, min_page_fraction=0.5):
