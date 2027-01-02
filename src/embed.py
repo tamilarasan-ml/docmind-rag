@@ -1,56 +1,79 @@
+
 import os
 import json
+from functools import lru_cache
+
+import streamlit as st
 from dotenv import load_dotenv
 from openai import AzureOpenAI
 
 load_dotenv()
 
-endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
-api_key = os.getenv("AZURE_OPENAI_API_KEY")
-embedding_deployment = os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT")
-api_version = os.getenv("AZURE_OPENAI_API_VERSION")
 
-client = AzureOpenAI(
-    azure_endpoint=endpoint,
-    api_key=api_key,
-    api_version=api_version
-)
+def _get_config_value(name: str):
+    """Resolve configuration from environment first, then Streamlit secrets."""
+    value = os.getenv(name)
+
+    if value and value.strip():
+        return value.strip()
+
+    try:
+        value = st.secrets.get(name)
+    except Exception:
+        value = None
+
+    if value is not None and str(value).strip():
+        return str(value).strip()
+
+    return None
+
+
+def _get_required_config(name: str):
+    value = _get_config_value(name)
+
+    if not value:
+        raise ValueError(f"Required Azure OpenAI configuration is missing: {name}")
+
+    return value
+
+
+@lru_cache(maxsize=1)
+def _get_client():
+    """Create the Azure OpenAI client lazily using runtime configuration."""
+    return AzureOpenAI(
+        azure_endpoint=_get_required_config("AZURE_OPENAI_ENDPOINT"),
+        api_key=_get_required_config("AZURE_OPENAI_API_KEY"),
+        api_version=_get_required_config("AZURE_OPENAI_API_VERSION"),
+    )
+
 
 def get_embedding(text):
-    """
-    Sends text to Azure OpenAI and gets back a vector (list of numbers)
-    representing its meaning.
-    """
-    response = client.embeddings.create(
+    embedding_deployment = _get_required_config(
+        "AZURE_OPENAI_EMBEDDING_DEPLOYMENT"
+    )
+
+    response = _get_client().embeddings.create(
         model=embedding_deployment,
         input=text
     )
+
     return response.data[0].embedding
 
 
 def get_embeddings(texts):
-    """
-    Generate embeddings for multiple texts in a single
-    Azure OpenAI API request.
-
-    Args:
-        texts: List of document chunk texts.
-
-    Returns:
-        List of embedding response records containing
-        index and embedding.
-    """
     if not texts:
         raise ValueError("No texts provided for batch embedding.")
 
-    response = client.embeddings.create(
+    embedding_deployment = _get_required_config(
+        "AZURE_OPENAI_EMBEDDING_DEPLOYMENT"
+    )
+
+    response = _get_client().embeddings.create(
         model=embedding_deployment,
         input=texts,
     )
 
     return response.data
-
-
 
 if __name__ == "__main__":
     # Load the chunks we created in Day 2
