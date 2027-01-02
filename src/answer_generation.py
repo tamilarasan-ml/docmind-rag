@@ -2,6 +2,7 @@ import os
 import hashlib
 import logging
 import re
+import streamlit as st
 
 from functools import lru_cache
 
@@ -35,7 +36,35 @@ def get_openai_client():
     )
 
 
-chat_deployment = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT")
+chat_deployment = None
+
+
+def resolve_chat_deployment():
+    """
+    Resolve Azure OpenAI chat deployment at runtime.
+
+    Priority:
+    1. Environment variable.
+    2. Streamlit secrets.
+    3. Existing module-level value for test compatibility.
+    """
+
+    deployment = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT")
+
+    if deployment:
+        return deployment.strip()
+
+    try:
+        deployment = st.secrets.get(
+            "AZURE_OPENAI_CHAT_DEPLOYMENT"
+        )
+    except Exception:
+        deployment = None
+
+    if deployment:
+        return str(deployment).strip()
+
+    return chat_deployment
 
 
 def fingerprint(value):
@@ -53,6 +82,32 @@ def diagnostic_log(event, **fields):
             event,
             json.dumps(fields, default=str),
         )
+
+
+def answer_stage_log(stage, status, exc=None):
+    """
+    Record permanent answer-pipeline operational events.
+
+    Never log document text, user questions, prompts, credentials,
+    or arbitrary exception messages.
+    """
+
+    if exc is None:
+        logger.warning(
+            "DOCMIND_ANSWER_EVENT stage=%s status=%s",
+            stage,
+            status,
+        )
+        return
+
+    logger.error(
+        "DOCMIND_ANSWER_EVENT "
+        "stage=%s status=failed "
+        "exception_type=%s",
+        stage,
+        type(exc).__name__,
+    )
+
 
 
 def build_context(chunks):
@@ -228,7 +283,9 @@ def answer_with_chunks(
             [],
         )
 
-    if not chat_deployment:
+    deployment = resolve_chat_deployment()
+
+    if not deployment:
         raise ValueError(
             "Azure OpenAI chat deployment is not configured."
         )
@@ -259,36 +316,53 @@ def answer_with_chunks(
     # Initialize Azure OpenAI only when answer generation is required.
     client = get_openai_client()
 
-    response = client.chat.completions.create(
-        model=chat_deployment,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-    )
+    answer_stage_log("azure_chat_completion", "started")
+
+    try:
+        response = client.chat.completions.create(
+            model=deployment,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        answer_stage_log("azure_chat_completion", "success")
+
+    except Exception as exc:
+        answer_stage_log("azure_chat_completion", "failed", exc)
+        raise
 
     # Validate the model response before processing or validating its answer.
-    choices = getattr(response, "choices", None)
+    answer_stage_log("response_validation", "started")
 
-    if not choices:
-        raise ValueError("No answer was returned by the model.")
+    try:
+        choices = getattr(response, "choices", None)
 
-    choice = choices[0]
-    finish_reason = getattr(choice, "finish_reason", None)
+        if not choices:
+            raise ValueError("No answer was returned by the model.")
 
-    if finish_reason == "length":
-        raise ValueError("The model response was truncated.")
+        choice = choices[0]
+        finish_reason = getattr(choice, "finish_reason", None)
 
-    if finish_reason != "stop":
-        raise ValueError(
-            "The model response did not complete normally."
-        )
+        if finish_reason == "length":
+            raise ValueError("The model response was truncated.")
 
-    message = getattr(choice, "message", None)
-    answer = getattr(message, "content", None)
+        if finish_reason != "stop":
+            raise ValueError(
+                "The model response did not complete normally."
+            )
 
-    if not isinstance(answer, str) or not answer.strip():
-        raise ValueError("The model returned an empty answer.")
+        message = getattr(choice, "message", None)
+        answer = getattr(message, "content", None)
+
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError("The model returned an empty answer.")
+
+        answer_stage_log("response_validation", "success")
+
+    except Exception as exc:
+        answer_stage_log("response_validation", "failed", exc)
+        raise
 
     # Apply an optional workflow-specific correction before validation.
     if answer_transform is not None:
@@ -318,10 +392,18 @@ def answer_with_chunks(
     )
 
     # Validate citations against the original retrieved chunks.
-    citation_validation = validate_citation_pages(
-        answer,
-        chunks,
-    )
+    answer_stage_log("citation_validation", "started")
+
+    try:
+        citation_validation = validate_citation_pages(
+            answer,
+            chunks,
+        )
+        answer_stage_log("citation_validation", "success")
+
+    except Exception as exc:
+        answer_stage_log("citation_validation", "failed", exc)
+        raise
 
     if not citation_validation["valid"]:
         print(
@@ -331,22 +413,30 @@ def answer_with_chunks(
 
     # Preserve the original Knowledge Base call signature when
     # sanitized evidence is not supplied.
-    if safe_evidence is None:
-        claim_report = verify_answer_claims(
-            answer,
-            chunks,
-            client=client,
-            deployment=chat_deployment,
-        )
-    else:
-        # Uploaded-document workflow uses sanitized evidence.
-        claim_report = verify_answer_claims(
-            answer,
-            chunks,
-            client=client,
-            deployment=chat_deployment,
-            safe_evidence=safe_evidence,
-        )
+    answer_stage_log("claim_verification", "started")
+
+    try:
+        if safe_evidence is None:
+            claim_report = verify_answer_claims(
+                answer,
+                chunks,
+                client=client,
+                deployment=deployment,
+            )
+        else:
+            claim_report = verify_answer_claims(
+                answer,
+                chunks,
+                client=client,
+                deployment=deployment,
+                safe_evidence=safe_evidence,
+            )
+
+        answer_stage_log("claim_verification", "success")
+
+    except Exception as exc:
+        answer_stage_log("claim_verification", "failed", exc)
+        raise
 
     print(
         "Claim verification summary:",

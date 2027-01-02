@@ -1,4 +1,5 @@
 import unittest
+import os
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
@@ -7,8 +8,8 @@ from answer_generation import (
     build_context,
     complete_related_operator,
     fingerprint,
+    resolve_chat_deployment,
 )
-
 
 class TestAnswerGeneration(unittest.TestCase):
 
@@ -66,15 +67,18 @@ class TestAnswerGeneration(unittest.TestCase):
         mock_client.assert_not_called()
 
     def test_rejects_missing_chat_deployment(self):
-        with patch("answer_generation.chat_deployment", None):
-            with self.assertRaisesRegex(
-                ValueError,
-                "Azure OpenAI chat deployment is not configured."
-            ):
-                answer_with_chunks(
-                    "How are payments processed?",
-                    self.chunks,
-                )
+
+        with patch.dict(os.environ, {}, clear=True):
+            with patch("answer_generation.st.secrets", {}):
+                with patch("answer_generation.chat_deployment", None):
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        "Azure OpenAI chat deployment is not configured."
+                    ):
+                        answer_with_chunks(
+                            "How are payments processed?",
+                            self.chunks,
+                        )
 
     @patch("answer_generation.verify_answer_claims")
     @patch("answer_generation.validate_citation_pages")
@@ -278,7 +282,10 @@ class TestAnswerGeneration(unittest.TestCase):
             "results": [],
         }
 
-        with patch("answer_generation.chat_deployment", "test-deployment"):
+        with patch(
+            "answer_generation.resolve_chat_deployment",
+            return_value="test-deployment",
+        ):
             answer, sources = answer_with_chunks(
                 "How does payment processing work?",
                 original_chunks,
@@ -348,7 +355,10 @@ class TestAnswerGeneration(unittest.TestCase):
             "results": [],
         }
 
-        with patch("answer_generation.chat_deployment", "test-deployment"):
+        with patch(
+            "answer_generation.resolve_chat_deployment",
+            return_value="test-deployment",
+        ):
             with patch("answer_generation.DIAGNOSTICS_ENABLED", True):
                 with self.assertLogs(
                     "docmind.diagnostics",
@@ -439,7 +449,10 @@ class TestAnswerGeneration(unittest.TestCase):
             "results": [],
         }
 
-        with patch("answer_generation.chat_deployment", "test-deployment"):
+        with patch(
+            "answer_generation.resolve_chat_deployment",
+            return_value="test-deployment",
+        ):
             answer, sources = answer_with_chunks(
                 "How are payments processed?",
                 self.chunks,
@@ -642,6 +655,43 @@ class TestAnswerGeneration(unittest.TestCase):
                     "How are payments processed?",
                     self.chunks,
                 )
+
+    def test_chat_deployment_prefers_environment_variable(self):
+
+        with patch.dict(
+            os.environ,
+            {"AZURE_OPENAI_CHAT_DEPLOYMENT": "env-deployment"},
+        ):
+            with patch(
+                "answer_generation.st.secrets",
+                {"AZURE_OPENAI_CHAT_DEPLOYMENT": "secret-deployment"},
+            ):
+                self.assertEqual(
+                    resolve_chat_deployment(),
+                    "env-deployment",
+                )
+
+    def test_chat_deployment_falls_back_to_streamlit_secrets(self):
+        import os
+
+        with patch.dict(os.environ, {}, clear=True):
+            with patch(
+                "answer_generation.st.secrets",
+                {"AZURE_OPENAI_CHAT_DEPLOYMENT": "secret-deployment"},
+            ):
+                with patch("answer_generation.chat_deployment", None):
+                    self.assertEqual(
+                        resolve_chat_deployment(),
+                        "secret-deployment",
+                    )
+
+    def test_chat_deployment_returns_none_when_unconfigured(self):
+        import os
+
+        with patch.dict(os.environ, {}, clear=True):
+            with patch("answer_generation.st.secrets", {}):
+                with patch("answer_generation.chat_deployment", None):
+                    self.assertIsNone(resolve_chat_deployment())
 
     def test_openai_client_is_cached(self):
         import os
