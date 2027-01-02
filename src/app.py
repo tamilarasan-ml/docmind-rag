@@ -35,36 +35,35 @@ from document_gateway_client import (
 logger = logging.getLogger("docmind.diagnostics")
 
 
+
 def log_app_exception(event, exc):
     """
-    Log safe application error metadata without exposing
-    raw exception details or sensitive information.
+    Log structured application errors without exposing raw exception details.
+
+    Never log document contents, prompts, credentials, connection strings,
+    or arbitrary exception messages.
     """
 
-    if os.getenv("DOCMIND_DIAGNOSTICS", "").lower() == "true":
+    exception_hash = hashlib.sha256(
+        str(exc).encode("utf-8")
+    ).hexdigest()[:12]
 
-        exception_hash = hashlib.sha256(
-            str(exc).encode("utf-8")
-        ).hexdigest()[:12]
+    status_code = getattr(exc, "status_code", None)
+    error_code = getattr(exc, "code", None)
+    request_id = getattr(exc, "request_id", None)
 
-        status_code = getattr(exc, "status_code", None)
-        error_code = getattr(exc, "code", None)
-        param = getattr(exc, "param", None)
-        request_id = getattr(exc, "request_id", None)
-
-        logger.error(
-            "DOCMIND_APP_ERROR event=%s "
-            "exception_type=%s status_code=%s "
-            "error_code=%s param=%s request_id=%s "
-            "exception_hash=%s",
-            event,
-            type(exc).__name__,
-            status_code,
-            error_code,
-            param,
-            request_id,
-            exception_hash,
-        )
+    logger.error(
+        "DOCMIND_APP_ERROR event=%s "
+        "exception_type=%s status_code=%s "
+        "error_code=%s request_id=%s "
+        "exception_hash=%s",
+        event,
+        type(exc).__name__,
+        status_code,
+        error_code,
+        request_id,
+        exception_hash,
+    )
 
 @st.cache_resource
 def get_document_library_service():

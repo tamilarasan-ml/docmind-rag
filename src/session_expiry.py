@@ -49,6 +49,8 @@ def expire_document_session(
         session_state["uploaded_document_owner_id"] = None
         session_state["uploaded_document_hash"] = None
         session_state["uploaded_document_name"] = None
+        session_state["active_document_id"] = None
+        session_state["active_conversation_id"] = None
         session_state["document_messages"] = []
         session_state[ACTIVITY_KEY] = None
         session_state["uploader_key"] = (

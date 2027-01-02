@@ -36,6 +36,8 @@ class TestSessionExpiry(unittest.TestCase):
         self.assertIsNone(self.state["uploaded_document_name"])
         self.assertEqual(self.state["document_messages"], [])
         self.assertIsNone(self.state["document_last_activity_at"])
+        self.assertIsNone(self.state["active_document_id"])
+        self.assertIsNone(self.state["active_conversation_id"])
         self.assertEqual(self.state["uploader_key"], 1)
         self.assertIsNone(
             self.state["uploaded_document_owner_id"]
@@ -166,7 +168,10 @@ class TestSessionExpiry(unittest.TestCase):
         self.state["uploaded_document_hash"] = None
         self.state["uploaded_document_name"] = None
         self.state["uploaded_document_owner_id"] = None
+        self.state["active_document_id"] = "doc-123"
+        self.state["active_conversation_id"] = "conversation-123"
         self.state["document_messages"] = []
+
 
         self.assertFalse(
             expire_document_session(self.state, now=5000)

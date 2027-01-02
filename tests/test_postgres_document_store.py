@@ -233,7 +233,11 @@ class TestCreateDocument:
 
 class TestUpdateDocumentStatus:
 
-    def _create_store_with_cursor(self, current_status):
+    def _create_store_with_cursor(
+        self,
+        current_status,
+        result_status="processing",
+    ):
         pool_patch = patch(
             "postgres_document_store.ConnectionPool"
         )
@@ -256,11 +260,95 @@ class TestUpdateDocumentStatus:
             {
                 "document_id": uuid.uuid4(),
                 "owner_user_id": "test-user",
-                "status": "processing",
+                "status": result_status,
             },
         ]
 
         return pool_patch, store, cursor
+
+    @pytest.mark.parametrize(
+    ("current_status", "new_status"),
+    [
+        ("uploading", "processing"),
+        ("uploading", "failed"),
+        ("uploading", "deleting"),
+        ("processing", "ready"),
+        ("processing", "failed"),
+        ("processing", "deleting"),
+        ("ready", "deleting"),
+        ("failed", "processing"),
+        ("failed", "deleting"),
+        ("deleting", "deleted"),
+    ],
+)
+    def test_allows_permitted_lifecycle_transitions(
+        self,
+        current_status,
+        new_status,
+    ):
+        pool_patch, store, cursor = self._create_store_with_cursor(
+            current_status,
+            result_status=new_status,
+        )
+
+        try:
+            result = store.update_document_status(
+                document_id=uuid.uuid4(),
+                owner_user_id="test-user",
+                new_status=new_status,
+            )
+
+            assert result["status"] == new_status
+            assert cursor.execute.call_count == 2
+
+            update_parameters = cursor.execute.call_args.args[1]
+
+            assert update_parameters[0] == new_status
+            assert update_parameters[1] == new_status
+            assert update_parameters[3] == "test-user"
+
+        finally:
+            pool_patch.stop()
+
+    @pytest.mark.parametrize(
+    ("current_status", "new_status"),
+    [
+        ("uploading", "ready"),
+        ("processing", "uploading"),
+        ("ready", "processing"),
+        ("ready", "failed"),
+        ("failed", "ready"),
+        ("deleting", "ready"),
+        ("deleted", "uploading"),
+        ("deleted", "processing"),
+        ("deleted", "deleting"),
+    ],
+)
+    def test_rejects_prohibited_lifecycle_transitions(
+        self,
+        current_status,
+        new_status,
+    ):
+        pool_patch, store, cursor = self._create_store_with_cursor(
+            current_status,
+        )
+
+        try:
+            with pytest.raises(
+                ValueError,
+                match="Invalid document status transition",
+            ):
+                store.update_document_status(
+                    document_id=uuid.uuid4(),
+                    owner_user_id="test-user",
+                    new_status=new_status,
+                )
+
+            # Only the SELECT should execute; UPDATE must not run.
+            assert cursor.execute.call_count == 1
+
+        finally:
+            pool_patch.stop()
 
     def test_allows_uploading_to_processing(self):
         pool_patch, store, cursor = (
