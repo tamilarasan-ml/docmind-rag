@@ -39,32 +39,59 @@ def get_openai_client():
 chat_deployment = None
 
 
+
 def resolve_chat_deployment():
     """
     Resolve Azure OpenAI chat deployment at runtime.
 
-    Priority:
-    1. Environment variable.
-    2. Streamlit secrets.
-    3. Existing module-level value for test compatibility.
+    Logs configuration availability and selected source only.
+    Never logs deployment names or secret values.
     """
-
-    deployment = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT")
-
-    if deployment:
-        return deployment.strip()
+    env_deployment = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT")
+    env_available = bool(
+        env_deployment and env_deployment.strip()
+    )
 
     try:
-        deployment = st.secrets.get(
+        secret_deployment = st.secrets.get(
             "AZURE_OPENAI_CHAT_DEPLOYMENT"
         )
     except Exception:
+        secret_deployment = None
+
+    secret_available = bool(
+        secret_deployment and str(secret_deployment).strip()
+    )
+
+    module_available = bool(
+        chat_deployment and str(chat_deployment).strip()
+    )
+
+    if env_available:
+        selected_source = "environment"
+        deployment = env_deployment.strip()
+    elif secret_available:
+        selected_source = "streamlit_secrets"
+        deployment = str(secret_deployment).strip()
+    elif module_available:
+        selected_source = "module_fallback"
+        deployment = str(chat_deployment).strip()
+    else:
+        selected_source = "none"
         deployment = None
 
-    if deployment:
-        return str(deployment).strip()
+    logger.info(
+        "DOCMIND_CHAT_CONFIG_DIAGNOSTIC "
+        "env_available=%s secrets_available=%s "
+        "module_available=%s selected_source=%s",
+        env_available,
+        secret_available,
+        module_available,
+        selected_source,
+    )
 
-    return chat_deployment
+    return deployment
+
 
 
 def fingerprint(value):
